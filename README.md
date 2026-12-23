@@ -182,8 +182,8 @@ health check.
 - Notifications: Discord, webhook, Plex, Emby and Jellyfin, email, custom
   scripts.
 - Import lists: Simkl and Plex watchlists, plus IMDb and TMDb for Radarr.
-- Prowlarr's indexers, FlareSolverr, proxies, and sync with Sonarr, Radarr
-  and Lidarr.
+- Prowlarr's indexers, FlareSolverr, proxies, and sync with Sonarr, Radarr,
+  Lidarr and Readarr (and its fork Chaptarr).
 - Fewer requests to your indexers: a search repeated within 15 minutes is
   answered from memory.
 - A [backlog search](docs/configuration.md#backlog-search) that looks for
