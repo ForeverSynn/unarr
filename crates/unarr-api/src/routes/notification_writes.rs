@@ -412,16 +412,21 @@ pub async fn action(
     notifications::plex::action(runtime.notifier(), &settings, &name, query.pairs())
         .await
         .map(Json)
-        .map_err(|e| match e {
-            notifications::plex::ActionError::Server { exception, message } => ApiError::ServerException {
-                message,
-                exception: exception.to_string(),
-            },
-            notifications::plex::ActionError::PlexTv(status) => ApiError::ClientMessage(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                notifications::plex::ActionError::PLEX_TV_MESSAGE.to_string(),
-            ),
-        })
+        .map_err(plex_action_error)
+}
+
+/// What the Plex sign-in raised, as the original's handler answers it.
+pub(crate) fn plex_action_error(e: notifications::plex::ActionError) -> ApiError {
+    match e {
+        notifications::plex::ActionError::Server { exception, message } => ApiError::ServerException {
+            message,
+            exception: exception.to_string(),
+        },
+        notifications::plex::ActionError::PlexTv(status) => ApiError::ClientMessage(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+            notifications::plex::ActionError::PLEX_TV_MESSAGE.to_string(),
+        ),
+    }
 }
 
 /// `PUT /notification/bulk`: tags only, as `NotificationBulkResource`.

@@ -11,6 +11,14 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- *Plex Watchlist* and *Plex Watchlist RSS* import lists are fetched in
+  Sonarr and Radarr, the sign-in through plex.tv included: a watchlist's
+  shows go to Sonarr, its movies to Radarr. **An imported list of either
+  kind starts adding what it names after this upgrade**; turn it off first
+  if you do not want that. *Differs* from the originals: a watchlist of
+  which one page fails counts as failed whole; an entry Plex gives no ids
+  for does not fail Sonarr's page; the address of an RSS list, which lets
+  whoever has it read the watchlist, is not written to the log.
 - *Emby / Jellyfin* connections work in Sonarr and Radarr: the folder of a
   series or a movie that was imported, renamed or deleted is reported to
   the server, which scans that folder alone, and *Send Notifications*

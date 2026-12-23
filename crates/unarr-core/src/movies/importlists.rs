@@ -4,18 +4,19 @@
 //! `ImportListStatusService`).
 //!
 //! The IMDb lists (`IMDbListImport`), Simkl's user watchlist
-//! (`SimklUserImport`) and the six TMDb lists (`movies::tmdb`) are
-//! fetched. The other implementations keep their settings and are skipped
+//! (`SimklUserImport`), Plex's two (`importlists::plex`) and the six TMDb
+//! lists (`movies::tmdb`) are fetched. The other implementations keep their settings and are skipped
 //! by the sync.
 
 use crate::sync::Recover;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 
 use crate::db::Db;
-use crate::importlists::simkl;
+use crate::importlists::{plex, simkl};
 use crate::indexers::status;
 use crate::metadata::{BoxFuture, Upstreams};
 use crate::model::{Provider, ProviderKind};
@@ -27,6 +28,7 @@ use crate::movies::model::MovieStatus;
 use crate::movies::simkl::{self as movie_simkl, ListMovie};
 use crate::movies::store as movies;
 use crate::movies::tmdb;
+use crate::notifications::Notifier;
 use crate::store;
 use crate::validation::ValidationFailure;
 
@@ -89,13 +91,17 @@ impl Definition {
     pub fn supported(&self) -> bool {
         self.implementation == IMPLEMENTATION
             || self.implementation == simkl::IMPLEMENTATION
+            || plex::is_plex(&self.implementation)
             || tmdb::is_tmdb(&self.implementation)
     }
 
-    /// `MinRefreshInterval`: twelve hours for IMDb and TMDb, six for Simkl.
+    /// `MinRefreshInterval`: twelve hours for IMDb and TMDb, six for
+    /// Simkl and Plex.
     fn min_refresh_interval(&self) -> Duration {
         if self.implementation == simkl::IMPLEMENTATION {
             simkl::MIN_REFRESH_INTERVAL
+        } else if plex::is_plex(&self.implementation) {
+            plex::MIN_REFRESH_INTERVAL
         } else {
             MIN_REFRESH_INTERVAL
         }
@@ -275,22 +281,58 @@ enum Fetched {
 }
 
 /// The import lists' service for movies: the database, and the way out.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MovieImportLists {
     db: Db,
     client: reqwest::Client,
     upstreams: Upstreams,
+    notifier: Arc<Notifier>,
 }
 
 impl MovieImportLists {
     /// `client` is Radarr's own, the one Simkl is asked through; the IMDb
-    /// lists come from the metadata provider.
-    pub fn new(db: Db, client: reqwest::Client, upstreams: Upstreams) -> MovieImportLists {
+    /// lists come from the metadata provider. `notifier` knows how Unarr
+    /// introduces itself to plex.tv.
+    pub fn new(
+        db: Db,
+        client: reqwest::Client,
+        upstreams: Upstreams,
+        notifier: Arc<Notifier>,
+    ) -> MovieImportLists {
         MovieImportLists {
             db,
             client,
             upstreams,
+            notifier,
         }
+    }
+
+    /// The movies of one of Plex's lists.
+    async fn plex_items(
+        &self,
+        implementation: &str,
+        settings: &Value,
+        extent: plex::Extent,
+    ) -> Result<Vec<ListMovie>, simkl::Failure> {
+        let found = plex::fetch_items(
+            &self.client,
+            &self.upstreams,
+            &self.notifier,
+            implementation,
+            settings,
+            plex::Media::Movie,
+            extent,
+        )
+        .await?;
+        Ok(found
+            .into_iter()
+            .map(|f| ListMovie {
+                title: f.title,
+                imdb_id: f.imdb_id,
+                tmdb_id: f.tmdb_id,
+                year: f.year,
+            })
+            .collect())
     }
 
     /// The settings' own rules, before anything is asked of the list.
@@ -299,6 +341,8 @@ impl MovieImportLists {
             Settings::from_json(&provider.settings).validate()
         } else if provider.implementation == simkl::IMPLEMENTATION {
             simkl_settings(&provider.settings).validate()
+        } else if plex::is_plex(&provider.implementation) {
+            plex::validate(&provider.implementation, &provider.settings)
         } else if let Some(settings) = tmdb::Settings::new(&provider.implementation, &provider.settings) {
             settings.validate()
         } else {
@@ -307,6 +351,7 @@ impl MovieImportLists {
     }
 
     /// `RequestAction`: Simkl's and TMDb's sign-in; anything else is `{}`.
+    /// Plex's answers through its connection's ([`plex::action`]).
     pub async fn action(
         &self,
         provider: &Provider,
@@ -353,6 +398,18 @@ impl MovieImportLists {
             } else if definition.implementation == IMPLEMENTATION {
                 let settings = Settings::from_json(&definition.settings);
                 fetch_items(provider, ctx, &settings).await.map(|ids| ids.len())
+            } else if plex::is_plex(&definition.implementation) {
+                self.plex_items(
+                    &definition.implementation,
+                    &definition.settings,
+                    plex::Extent::First,
+                )
+                .await
+                .map(|movies| movies.len())
+                .map_err(|f| FetchFailure {
+                    message: f.message,
+                    connection: f.connection,
+                })
             } else if definition.implementation == simkl::IMPLEMENTATION {
                 let settings = simkl_settings(&definition.settings);
                 movie_simkl::fetch_items(&self.client, &self.upstreams, &settings)
@@ -449,6 +506,21 @@ impl MovieImportLists {
         list: &Definition,
         now: DateTime<Utc>,
     ) -> anyhow::Result<Fetched> {
+        if plex::is_plex(&list.implementation) {
+            return Ok(
+                match self
+                    .plex_items(&list.implementation, &list.settings, plex::Extent::All)
+                    .await
+                {
+                    Ok(movies) => Fetched::Movies(movies),
+                    Err(f) => Fetched::Failed {
+                        message: f.message,
+                        minimum_back_off: f.minimum_back_off,
+                        connection: f.connection,
+                    },
+                },
+            );
+        }
         if list.implementation == simkl::IMPLEMENTATION {
             let settings = simkl_settings(&list.settings);
             let prepared =
@@ -549,9 +621,14 @@ impl MovieImportLists {
                 }
             }
         } else {
-            // `SearchForNewMovie` on the title: Simkl's movies carry no
-            // year the original reads.
-            match library::lookup(&self.db, provider, ctx, Some(&movie.title))
+            // `SearchForNewMovie` on the title, and the year of a list
+            // that gives one (Plex; the original reads none of Simkl's).
+            let term = if movie.year > 1900 {
+                format!("{} {}", movie.title, movie.year)
+            } else {
+                movie.title.clone()
+            };
+            match library::lookup(&self.db, provider, ctx, Some(&term))
                 .await
                 .ok()
                 .and_then(|found| found.into_iter().next())

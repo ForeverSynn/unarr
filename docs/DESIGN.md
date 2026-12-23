@@ -1436,10 +1436,12 @@ been 20 MB since 20 November 2026 (section 21.11).
   `make recyclarr` sends the recorded requests to a running `unarrd` and
   compares the answers. A first stand-in written from Recyclarr's source
   assumed a deletion the real client does not make, and was removed.
-- **Import lists: Simkl only.** Provider CRUD, `test`, `testall` and
-  `action` work for every implementation's settings; `ImportListSync`
-  fetches Simkl lists and nothing else, the others keep round-tripping
-  untested. Clean Library runs once every list has synced and one lost an
+- **Import lists: Simkl and Plex only.** Provider CRUD, `test`, `testall`
+  and `action` work for every implementation's settings; `ImportListSync`
+  fetches Simkl's list and Plex's two (`importlists/plex.rs`, Radarr's
+  too: the user's watchlist, by the token of the Plex connection's
+  sign-in, and a watchlist's RSS feed) and nothing else, the others keep
+  round-tripping untested. Clean Library runs once every list has synced and one lost an
   item, matching ids as the originals do. The health checks tied to
   provider statuses run before the command that changed them is recorded
   as ended; the replay still runs one `RefreshMonitoredDownloads` by hand
@@ -2239,7 +2241,7 @@ been 20 MB since 20 November 2026 (section 21.11).
 - `MediaCover` images are fetched by the refresh since 3b (112 MB for 950
   series). Nothing removes the covers of a folder whose series row went
   away outside the API.
-- Import lists other than Simkl (both) and the IMDb and TMDb lists (Radarr), and
+- Import lists other than Simkl and Plex (both) and the IMDb and TMDb lists (Radarr), and
   the Kodi and Plex metadata file writers, keep their imported settings
   and are not driven.
 - The download clients were ported from the originals' proxies and verified

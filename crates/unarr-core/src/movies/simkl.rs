@@ -14,6 +14,8 @@ pub struct ListMovie {
     pub title: String,
     pub imdb_id: Option<String>,
     pub tmdb_id: i64,
+    /// 0 when the list does not say.
+    pub year: i64,
 }
 
 /// An id as Simkl sends it: a string, sometimes a number.
@@ -48,6 +50,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ListMovie>, String> {
                 title: show["title"].as_str().unwrap_or("").to_string(),
                 imdb_id: id_text(&show["ids"]["imdb"]),
                 tmdb_id,
+                year: 0,
             });
         } else {
             tracing::warn!(
@@ -62,6 +65,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ListMovie>, String> {
             title: movie["title"].as_str().unwrap_or("").to_string(),
             tmdb_id: id_number(&movie["ids"]["tmdb"]),
             imdb_id: id_text(&movie["ids"]["imdb"]),
+            year: 0,
         });
     }
     movies.retain(|m| {
