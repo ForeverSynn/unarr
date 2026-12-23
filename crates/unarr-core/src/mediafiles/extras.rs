@@ -6,10 +6,10 @@
 //! extension is listed come into the library with the episode. Whether or
 //! not that is on, the extras a scan finds next to episode files are
 //! remembered, so that they are renamed with the episode file and go to
-//! the recycling bin with it. Metadata files (nfo, images) written by a
-//! metadata consumer are not told apart: Unarr drives no consumer, and
-//! they are remembered as other extras when their name parses to an
-//! episode.
+//! the recycling bin with it. So are the files of a metadata consumer: an
+//! episode's `.nfo` in Kodi's format, which Unarr writes too
+//! ([`super::metadata`]), and whatever else the original wrote and its
+//! database lists.
 
 use std::path::Path;
 
@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{named_params, params, Connection, Row};
 
 use super::local::{DeleteReason, LocalEpisode};
+use super::metadata;
 use super::transfer::{self, TransferMode};
 use crate::db::Db;
 use crate::decision::StoreLookup;
@@ -42,6 +43,8 @@ pub(crate) fn is_subtitle_extension(extension: &str) -> bool {
 pub enum Kind {
     Subtitle,
     Other,
+    /// `MetadataFile`: a metadata consumer's.
+    Metadata,
 }
 
 impl Kind {
@@ -49,11 +52,12 @@ impl Kind {
         match self {
             Kind::Subtitle => "subtitle",
             Kind::Other => "other",
+            Kind::Metadata => "metadata",
         }
     }
 }
 
-/// `SubtitleFile` / `OtherExtraFile`.
+/// `SubtitleFile` / `OtherExtraFile` / `MetadataFile`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraFile {
     pub id: i64,
@@ -69,6 +73,11 @@ pub struct ExtraFile {
     pub language_tags: Vec<String>,
     pub title: Option<String>,
     pub copy: i64,
+    /// Metadata: the consumer's class in the original, its `MetadataType`
+    /// and the SHA-256 of the text last written.
+    pub consumer: Option<String>,
+    pub metadata_type: Option<i64>,
+    pub hash: Option<String>,
 }
 
 impl ExtraFile {
@@ -92,7 +101,26 @@ impl ExtraFile {
             language_tags: Vec::new(),
             title: None,
             copy: 0,
+            consumer: None,
+            metadata_type: None,
+            hash: None,
         }
+    }
+
+    /// The `.nfo` of an episode file, in Kodi's format, not written yet.
+    pub(super) fn kodi_nfo(series: &Series, file: &EpisodeFile, relative_path: String) -> ExtraFile {
+        ExtraFile {
+            consumer: Some(metadata::KODI.into()),
+            metadata_type: Some(metadata::EPISODE_METADATA),
+            ..ExtraFile::new(Kind::Metadata, series, file, relative_path, ".nfo")
+        }
+    }
+
+    /// Whether this is the `.nfo` Kodi's consumer wrote for that file.
+    pub(super) fn is_nfo_of(&self, episode_file_id: i64) -> bool {
+        self.episode_file_id == Some(episode_file_id)
+            && self.consumer.as_deref() == Some(metadata::KODI)
+            && self.metadata_type == Some(metadata::EPISODE_METADATA)
     }
 
     /// `AggregateString`: what makes two subtitles of a file copies of
@@ -113,6 +141,7 @@ fn from_row(row: &Row) -> anyhow::Result<ExtraFile> {
         id: row.get("id")?,
         kind: match row.get::<_, String>("kind")?.as_str() {
             "subtitle" => Kind::Subtitle,
+            "metadata" => Kind::Metadata,
             _ => Kind::Other,
         },
         series_id: row.get("series_id")?,
@@ -125,6 +154,9 @@ fn from_row(row: &Row) -> anyhow::Result<ExtraFile> {
         language_tags: from_json(row.get("language_tags")?)?,
         title: row.get("title")?,
         copy: row.get("copy")?,
+        consumer: row.get("consumer")?,
+        metadata_type: row.get("metadata_type")?,
+        hash: row.get("hash")?,
     })
 }
 
@@ -153,22 +185,25 @@ pub fn upsert(conn: &Connection, file: &mut ExtraFile, now: DateTime<Utc>) -> an
     }
     conn.execute(
         "INSERT OR REPLACE INTO extra_files (id, kind, series_id, season_number, episode_file_id,
-            relative_path, extension, added, last_updated, language, language_tags, title, copy)
+            relative_path, extension, added, last_updated, language, language_tags, title, copy,
+            consumer, metadata_type, hash)
          VALUES (:id, :kind, :series_id, :season_number, :episode_file_id, :relative_path, :extension,
-            :added, :last_updated, :language, :language_tags, :title, :copy)",
+            :added, :last_updated, :language, :language_tags, :title, :copy,
+            :consumer, :metadata_type, :hash)",
         named_params! {
             ":id": file.id, ":kind": file.kind.as_str(), ":series_id": file.series_id,
             ":season_number": file.season_number, ":episode_file_id": file.episode_file_id,
             ":relative_path": file.relative_path, ":extension": file.extension,
             ":added": ts(file.added), ":last_updated": ts(Some(now)),
             ":language": file.language, ":language_tags": to_json(&file.language_tags)?,
-            ":title": file.title, ":copy": file.copy,
+            ":title": file.title, ":copy": file.copy, ":consumer": file.consumer,
+            ":metadata_type": file.metadata_type, ":hash": file.hash,
         },
     )?;
     Ok(())
 }
 
-fn delete_rows(conn: &Connection, ids: &[i64]) -> anyhow::Result<()> {
+pub(super) fn delete_rows(conn: &Connection, ids: &[i64]) -> anyhow::Result<()> {
     for id in ids {
         conn.execute("DELETE FROM extra_files WHERE id = ?1", params![id])?;
     }
@@ -191,16 +226,12 @@ pub fn episode_file_deleted(
             "Removing episode file from DB as part of cleanup routine, not deleting extra files from disk."
         );
     } else {
-        let root = super::parent_path(&series.path).unwrap_or("");
         for extra in list_by_episode_file(conn, episode_file_id)? {
             let path = super::join(&series.path, &extra.relative_path);
             if !Path::new(&path).is_file() {
                 continue;
             }
-            let subfolder = super::relative_path(root, super::parent_path(&path).unwrap_or("")).to_string();
-            if let Err(e) = transfer::recycle_file(config, Path::new(&path), &subfolder) {
-                tracing::warn!(error = %e, "Unable to delete extra file: {path}");
-            }
+            recycle(config, series, &path);
         }
     }
     tracing::debug!("Deleting Extra from database for episode file: {episode_file_id}");
@@ -209,6 +240,15 @@ pub fn episode_file_deleted(
         params![episode_file_id],
     )?;
     Ok(())
+}
+
+/// An extra's file sent to the recycling bin, under its series' folder.
+pub(super) fn recycle(config: &MediaManagementConfig, series: &Series, path: &str) {
+    let root = super::parent_path(&series.path).unwrap_or("");
+    let subfolder = super::relative_path(root, super::parent_path(path).unwrap_or("")).to_string();
+    if let Err(e) = transfer::recycle_file(config, Path::new(path), &subfolder) {
+        tracing::warn!(error = %e, "Unable to delete extra file: {path}");
+    }
 }
 
 /// `IsoLanguages.Get(language).TwoLetterCode`.
@@ -561,6 +601,23 @@ pub fn move_after_rename(
                 moved.push(extra);
             }
         }
+        // `XbmcMetadata.GetFilenameAfterMove`: the `.nfo` takes the name,
+        // the picture the name and `-thumb`. The rest of what a consumer
+        // writes is the series' own and does not move.
+        for extra in own
+            .iter()
+            .filter(|e| e.kind == Kind::Metadata && e.consumer.as_deref() == Some(metadata::KODI))
+        {
+            let suffix = match extra.metadata_type {
+                Some(metadata::EPISODE_METADATA) => "",
+                Some(metadata::EPISODE_IMAGE) => "-thumb",
+                _ => continue,
+            };
+            let mut extra = (*extra).clone();
+            if move_file(series, episode_file, &mut extra, suffix) {
+                moved.push(extra);
+            }
+        }
     }
     let count = moved.len();
     if count > 0 {
@@ -656,12 +713,18 @@ pub fn import_existing(
             extra.title = info.title;
             extra.copy = info.copy;
             extra
+        } else if extension.eq_ignore_ascii_case(".nfo") && metadata::is_kodi_nfo(path) {
+            // `ExistingMetadataImporter`: whoever wrote it, it is the
+            // consumer's from here on.
+            let mut extra = ExtraFile::kodi_nfo(series, &episode_file, relative);
+            extra.extension.clone_from(&extension);
+            extra
         } else {
             // A rename gives an other extra the episode file's name and its
             // own extension, nothing between. One that is named otherwise
             // (`-thumb.jpg`, written by a media centre) is left alone:
-            // the originals hand those to their metadata consumers, which
-            // Unarr does not drive.
+            // the originals hand those to the consumer's part that writes
+            // images, which Unarr does not drive.
             if !super::file_stem(path).eq_ignore_ascii_case(super::file_stem(&episode_file.relative_path)) {
                 tracing::debug!("Extra file: {path} is not named after its episode file.");
                 continue;
@@ -680,7 +743,7 @@ pub fn import_existing(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -712,14 +775,14 @@ mod tests {
     use std::fs;
 
     /// A series folder with one episode file, in a database of its own.
-    struct Library {
-        root: std::path::PathBuf,
-        db: Db,
-        series: Series,
-        file: EpisodeFile,
+    pub(crate) struct Library {
+        pub root: std::path::PathBuf,
+        pub db: Db,
+        pub series: Series,
+        pub file: EpisodeFile,
     }
 
-    fn library(name: &str) -> Library {
+    pub(crate) fn library(name: &str) -> Library {
         let root = std::env::temp_dir().join(format!("unarr_extras_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("tv/Show/Season 01")).unwrap();
@@ -801,11 +864,11 @@ mod tests {
     }
 
     impl Library {
-        fn rows(&self) -> Vec<ExtraFile> {
+        pub(crate) fn rows(&self) -> Vec<ExtraFile> {
             self.db.call_blocking(|conn| list_by_series(conn, 1)).unwrap()
         }
 
-        fn paths(&self) -> Vec<String> {
+        pub(crate) fn paths(&self) -> Vec<String> {
             let mut paths: Vec<String> = self.rows().into_iter().map(|e| e.relative_path).collect();
             paths.sort();
             paths

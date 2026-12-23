@@ -61,6 +61,7 @@ const HANDLED_TABLES: &[&str] = &[
     "ScheduledTasks",
     "Blocklist",
     "SubtitleFiles",
+    "MetadataFiles",
     "ExtraFiles",
     "SceneMappings",
     "NamingConfig",
@@ -383,7 +384,7 @@ pub fn import(legacy_db: &Path, db: &Db) -> anyhow::Result<ImportReport> {
             release_type: release_type(r.or("ReleaseType", 0)?),
         })
     })?;
-    // Subtitles and other extras that go with episode files.
+    // Subtitles, other extras and metadata files that go with episode files.
     let extra = |kind: ExtraKind| {
         move |r: &LegacyRow| -> anyhow::Result<ExtraFile> {
             Ok(ExtraFile {
@@ -415,10 +416,26 @@ pub fn import(legacy_db: &Path, db: &Db) -> anyhow::Result<ImportReport> {
                 } else {
                     0
                 },
+                consumer: if kind == ExtraKind::Metadata {
+                    r.text("Consumer")?
+                } else {
+                    None
+                },
+                metadata_type: if kind == ExtraKind::Metadata {
+                    r.opt("Type")?
+                } else {
+                    None
+                },
+                hash: if kind == ExtraKind::Metadata {
+                    r.text("Hash")?
+                } else {
+                    None
+                },
             })
         }
     };
     let subtitle_files = read_table(&legacy, "SubtitleFiles", extra(ExtraKind::Subtitle))?;
+    let metadata_files = read_table(&legacy, "MetadataFiles", extra(ExtraKind::Metadata))?;
     let other_extra_files = read_table(&legacy, "ExtraFiles", extra(ExtraKind::Other))?;
     let scene_mappings = read_table(&legacy, "SceneMappings", |r| {
         Ok(SceneMapping {
@@ -670,6 +687,7 @@ pub fn import(legacy_db: &Path, db: &Db) -> anyhow::Result<ImportReport> {
         ("ScheduledTasks", shared.scheduled_tasks.len()),
         ("Blocklist", blocklist.len()),
         ("SubtitleFiles", subtitle_files.len()),
+        ("MetadataFiles", metadata_files.len()),
         ("ExtraFiles", other_extra_files.len()),
         ("SceneMappings", scene_mappings.len()),
         ("NamingConfig", naming.len()),
@@ -748,9 +766,13 @@ pub fn import(legacy_db: &Path, db: &Db) -> anyhow::Result<ImportReport> {
             store::scene::insert(&tx, m)?;
         }
         // Those of a series that is still there; each gets a new id, the
-        // two tables of the original being one here.
+        // three tables of the original being one here.
         let now = chrono::Utc::now();
-        for e in subtitle_files.iter().chain(&other_extra_files) {
+        for e in subtitle_files
+            .iter()
+            .chain(&metadata_files)
+            .chain(&other_extra_files)
+        {
             let known: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM series WHERE id = ?1)",
                 [e.series_id],
@@ -869,6 +891,7 @@ mod tests {
             ("History", 1998),
             ("Blocklist", 220),
             ("SubtitleFiles", 162),
+            ("MetadataFiles", 468),
             ("ExtraFiles", 0),
             ("QualityProfiles", 10),
             ("QualityDefinitions", 22),
@@ -900,12 +923,7 @@ mod tests {
             assert_eq!(report.counts[table], n, "{table}");
         }
         // Tables with rows nothing reads are reported, not silently dropped.
-        assert_eq!(
-            report.skipped.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["MetadataFiles"],
-            "{:?}",
-            report.skipped
-        );
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 
         db.call_blocking(|conn| {
             // The Pitt: continuing, tagged, two seasons (specials and 1).

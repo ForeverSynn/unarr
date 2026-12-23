@@ -381,7 +381,8 @@ pub async fn custom_format_schema(State(state): State<AppState>) -> Json<Vec<Val
 
 /// `PUT /metadata/{id}`: Settings > Metadata saves a consumer's switch and
 /// options. They are kept, so the page works and a later export finds
-/// them; no metadata file is written (the consumers are not driven).
+/// them; the one file written by them is Sonarr's episode `.nfo`
+/// (`unarr_core::mediafiles::metadata`).
 pub async fn metadata_update(
     State(state): State<AppState>,
     Path(route_id): Path<i64>,

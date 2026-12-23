@@ -673,6 +673,9 @@ fn import_one(
         if let Err(e) = super::extras::import_episode(db, &env.config, local, &file, copy_only, now) {
             tracing::warn!(error = %e, "Failed to import the extra files of {}", local.path);
         }
+        if let Err(e) = super::metadata::after_import(db, &env.config, &series, &file, &local.episodes, now) {
+            tracing::warn!(error = %e, "Failed to write the metadata of {}", file.relative_path);
+        }
     }
     Ok((file, old_files))
 }

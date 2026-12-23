@@ -26,6 +26,7 @@ pub mod format;
 pub mod local;
 pub mod manual;
 pub mod mediainfo;
+pub mod metadata;
 pub mod rename;
 pub mod sample;
 pub mod scan;

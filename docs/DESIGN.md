@@ -1351,18 +1351,32 @@ been 20 MB since 20 November 2026 (section 21.11).
   request. The all-day dates are those of the server's time zone, as the
   originals'.
 - **Subtitles and other extras are one table.** The originals keep
-  `SubtitleFiles`, `ExtraFiles` and `MetadataFiles`; Unarr keeps the
-  first two in `extra_files` and imports their rows. With "Import Extra
+  `SubtitleFiles`, `ExtraFiles` and `MetadataFiles`; Unarr keeps all
+  three in `extra_files` and imports their rows (Sonarr; Radarr's and
+  Lidarr's `MetadataFiles` are not imported). With "Import Extra
   Files" on, the listed extensions come in with a download. With it on
   or off, a scan remembers the extras next to episode files, a rename
   takes them along and deleting the episode file sends them to the
-  recycling bin, as in the originals. Unarr drives no metadata consumer
-  (section 19), and the `MetadataFiles` rows are not imported. Of the
+  recycling bin, as in the originals. Of the
   files that are not subtitles, a scan remembers only those named exactly
   as their episode file (an nfo): a rename gives an other extra the
   episode file's name and nothing else, which would turn a media
   centre's `-thumb.jpg` into a second `.jpg`. The originals hand those
-  to their metadata consumers; here they stay where they are.
+  to their metadata consumers; here they stay where they are, unless the
+  imported rows say the original wrote them.
+- **An episode's `.nfo` is the one metadata file written**
+  (`mediafiles/metadata.rs`): Sonarr's *Kodi (XBMC) / Emby* consumer with
+  *Episode Metadata* on, after an import and after a scan, the text the
+  original's. Its series file and images, the other consumers, and all of
+  Radarr's and Lidarr's stay settings alone (section 19). Four things
+  differ. A file that says the same but for the digits of its frame rate
+  is not rewritten: the original keeps 28 digits of a rate it just
+  measured and fewer of one it read back, and a library brought over
+  would be written all over again for it. A `.nfo` in Kodi's format that
+  was remembered as an ordinary extra becomes the consumer's, where the
+  original renames it `-orig`. An `-orig` that is there and not
+  remembered is not overwritten. An episode file no episode refers to
+  gets no `.nfo`; the original writes an XML declaration alone.
 - **The recycling bin must be a folder of its own.** The daily clean-up
   deletes what is in it, so a save refuses, with the originals' rules and
   messages, a folder that is a root folder or above one, a series'
@@ -2182,7 +2196,7 @@ been 20 MB since 20 November 2026 (section 21.11).
   direct, or on the old proxy, until it has been idle for 90 seconds and
   the pool lets it go (the clients read the proxy when they connect, not
   for every request on a connection kept alive). The metadata consumers write no files, as the phase
-  says. Of the Discover page only the listing and the add are served.
+  says (Sonarr's episode `.nfo` came later, and is Sonarr's alone). Of the Discover page only the listing and the add are served.
   The homelab run is the maintainer's, after this milestone; the panic
   decision (`docs/audit/7-triage.md`, row 1.13) was taken before it, on
   17 November 2026, and is section 20.
@@ -2242,7 +2256,7 @@ been 20 MB since 20 November 2026 (section 21.11).
   series). Nothing removes the covers of a folder whose series row went
   away outside the API.
 - Import lists other than Simkl and Plex (both) and the IMDb and TMDb lists (Radarr), and
-  the Kodi and Plex metadata file writers, keep their imported settings
+  the metadata file writers other than Sonarr's episode `.nfo`, keep their imported settings
   and are not driven.
 - The download clients were ported from the originals' proxies and verified
   against mocks that answer as those proxies expect. Exchanges recorded from
