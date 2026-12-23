@@ -92,6 +92,8 @@ pub(crate) fn legacy_release(v: &Value) -> ReleaseInfo {
                     .collect()
             })
             .unwrap_or_default(),
+        // Not kept in a pending release; `languages` has the ids already.
+        language_names: Vec::new(),
         indexer_flags: int("indexerFlags"),
         magnet_url: text("magnetUrl"),
         info_hash: text("infoHash"),

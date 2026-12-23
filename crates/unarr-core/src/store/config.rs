@@ -101,13 +101,31 @@ impl Default for IndexerConfig {
     }
 }
 
+/// Minutes between RSS syncs in Radarr when the setting was never saved;
+/// Sonarr and Lidarr use [`IndexerConfig::default`].
+pub const RADARR_RSS_SYNC_INTERVAL: i64 = 30;
+
 pub fn indexer_config(conn: &Connection) -> anyhow::Result<IndexerConfig> {
+    indexer_config_or(conn, IndexerConfig::default())
+}
+
+/// [`indexer_config`] with Radarr's defaults.
+pub fn radarr_indexer_config(conn: &Connection) -> anyhow::Result<IndexerConfig> {
+    indexer_config_or(
+        conn,
+        IndexerConfig {
+            rss_sync_interval: RADARR_RSS_SYNC_INTERVAL,
+            ..IndexerConfig::default()
+        },
+    )
+}
+
+fn indexer_config_or(conn: &Connection, defaults: IndexerConfig) -> anyhow::Result<IndexerConfig> {
     let int = |key: &str, default: i64| -> anyhow::Result<i64> {
         Ok(config(conn, key)?
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(default))
     };
-    let defaults = IndexerConfig::default();
     Ok(IndexerConfig {
         minimum_age: int("MinimumAge", defaults.minimum_age)?,
         retention: int("Retention", defaults.retention)?,

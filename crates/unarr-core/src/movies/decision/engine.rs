@@ -59,8 +59,10 @@ impl MovieCatalog {
             .map(|p| (p.id, NewznabSettings::from_value(&p.settings).required_flags))
             .filter(|(_, flags)| !flags.is_empty())
             .collect();
+        let mut base = Catalog::load(conn, now)?;
+        base.config.indexer = store::config::radarr_indexer_config(conn)?;
         Ok(MovieCatalog {
-            base: Catalog::load(conn, now)?,
+            base,
             profile_languages: crate::movies::store::profile_languages(conn)?,
             required_flags,
             allow_hardcoded_subs: flag("AllowHardcodedSubs")?,

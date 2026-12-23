@@ -13,10 +13,18 @@ use crate::store;
 /// due tasks again.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// `GetRssSyncInterval`: the setting, at least ten minutes; 0 is off.
+fn rss_interval(minutes: i64) -> i64 {
+    match minutes {
+        i if i > 0 && i < 10 => 10,
+        i if i < 0 => 0,
+        i => i,
+    }
+}
+
 /// `(command, interval in minutes, priority)` of every default task; the
 /// intervals that follow the settings are resolved against the config.
 fn default_tasks(conn: &Connection) -> anyhow::Result<Vec<(CommandBody, i64, CommandPriority)>> {
-    let indexer = store::config::indexer_config(conn)?;
     let backup_days = store::config::config(conn, "BackupInterval")?
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or(7)
@@ -26,11 +34,7 @@ fn default_tasks(conn: &Connection) -> anyhow::Result<Vec<(CommandBody, i64, Com
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or(1)
         .max(1);
-    let rss = match indexer.rss_sync_interval {
-        i if i > 0 && i < 10 => 10,
-        i if i < 0 => 0,
-        i => i,
-    };
+    let rss = rss_interval(store::config::indexer_config(conn)?.rss_sync_interval);
     Ok(vec![
         (
             CommandBody::RefreshMonitoredDownloads,
@@ -105,7 +109,7 @@ fn radarr_tasks(conn: &Connection) -> anyhow::Result<Vec<(String, i64)>> {
         ("NzbDrone.Core.Backup.BackupCommand", backup),
         (
             "NzbDrone.Core.Indexers.RssSyncCommand",
-            interval_of(CommandBody::RssSync),
+            rss_interval(store::config::radarr_indexer_config(conn)?.rss_sync_interval),
         ),
         ("NzbDrone.Core.ImportLists.ImportListSyncCommand", 5),
         (
@@ -365,6 +369,27 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use chrono::TimeZone;
+
+    #[test]
+    fn radarr_syncs_every_thirty_minutes_unless_set() {
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|conn| {
+            let rss = |conn: &Connection| -> anyhow::Result<i64> {
+                Ok(radarr_tasks(conn)?
+                    .into_iter()
+                    .find(|(name, _)| name.ends_with("RssSyncCommand"))
+                    .unwrap()
+                    .1)
+            };
+            assert_eq!(rss(conn)?, 30);
+            store::config::set_config(conn, "RssSyncInterval", "5")?;
+            assert_eq!(rss(conn)?, 10);
+            store::config::set_config(conn, "RssSyncInterval", "100")?;
+            assert_eq!(rss(conn)?, 100);
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn defaults_follow_the_settings_and_keep_stored_runs() {

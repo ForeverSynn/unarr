@@ -11,6 +11,13 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- Radarr's RSS sync runs every 30 minutes when the interval was never
+  saved, as Radarr 7 does; it ran every 15 and *Settings > Indexers*
+  showed 60.
+- Radarr reads the languages and flags an indexer lists with its own
+  numbers: a release tagged *Hindi* was taken for *Romanian*, *Thai* for
+  *Ukrainian* and *Internal* for *PTP_Golden*, which reached the language
+  check and the custom formats.
 - Prowlarr syncs its indexers to *Readarr* applications, its fork Chaptarr
   included. **An imported Readarr application that is on starts syncing
   after this upgrade.**
