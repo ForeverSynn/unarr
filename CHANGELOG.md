@@ -11,6 +11,9 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- Radarr's RSS sync runs every 30 minutes when the interval was never
+  saved, as Radarr 7 does; it ran every 15 and *Settings > Indexers*
+  showed 60.
 - Prowlarr syncs its indexers to *Readarr* applications, its fork Chaptarr
   included. **An imported Readarr application that is on starts syncing
   after this upgrade.**

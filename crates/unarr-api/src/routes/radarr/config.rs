@@ -291,7 +291,7 @@ pub async fn indexer(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "minimumAge": v.int("MinimumAge", 0),
         "maximumSize": v.int("MaximumSize", 0),
         "retention": v.int("Retention", 0),
-        "rssSyncInterval": v.int("RssSyncInterval", 60),
+        "rssSyncInterval": v.int("RssSyncInterval", unarr_core::store::config::RADARR_RSS_SYNC_INTERVAL),
         "preferIndexerFlags": v.bool("PreferIndexerFlags", false),
         "availabilityDelay": v.int("AvailabilityDelay", 0),
         "allowHardcodedSubs": v.bool("AllowHardcodedSubs", false),
