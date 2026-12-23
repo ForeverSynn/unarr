@@ -11,6 +11,8 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- `history/since` answers a client that asks for a compressed response,
+  with Sonarr and Radarr: the connection was dropped before the end.
 - Radarr's RSS sync runs every 30 minutes when the interval was never
   saved, as Radarr 7 does; it ran every 15 and *Settings > Indexers*
   showed 60.
