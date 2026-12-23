@@ -1689,7 +1689,9 @@ mod tests {
         assert_eq!(kind.name(), "Readarr");
         assert_eq!(kind.api_route(), "/api/v1");
         assert_eq!(kind.sync_fields(true), kind.sync_fields(false));
-        assert!(kind.sync_fields(true).contains(&"seedCriteria.discographySeedTime"));
+        assert!(kind
+            .sync_fields(true)
+            .contains(&"seedCriteria.discographySeedTime"));
         let settings = AppSettings::from_value(kind, &json!({}));
         assert_eq!(settings.base_url, "http://localhost:8787");
         assert_eq!(
