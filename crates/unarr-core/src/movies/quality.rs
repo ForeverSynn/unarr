@@ -433,6 +433,39 @@ pub fn indexer_flags_text(flags: i64) -> String {
     }
 }
 
+/// `IsoLanguages.FindByName` for each name a feed lists, with Radarr's
+/// language ids. `Any`, `Original` and `Unknown` are not ISO languages.
+pub fn languages_from_names(names: &[String]) -> Vec<i64> {
+    names
+        .iter()
+        .filter_map(|name| {
+            RADARR_LANGUAGES
+                .iter()
+                .find(|l| l.id > 0 && l.name.eq_ignore_ascii_case(name))
+        })
+        .map(|l| l.id)
+        .collect()
+}
+
+/// The flags the shared feed parser set (Sonarr's bits), as Radarr's bits:
+/// the two enums agree on the first three only.
+pub fn flags_from_feed(flags: i64) -> i64 {
+    use crate::indexers::rss::flags as feed;
+    [
+        (feed::FREELEECH, 1),
+        (feed::HALFLEECH, 2),
+        (feed::DOUBLE_UPLOAD, 4),
+        (feed::INTERNAL, 32),
+        (feed::SCENE, 128),
+        (feed::FREELEECH75, 256),
+        (feed::FREELEECH25, 512),
+        (feed::NUKED, 2048),
+    ]
+    .iter()
+    .filter(|(bit, _)| flags & bit != 0)
+    .fold(0, |acc, (_, radarr)| acc | radarr)
+}
+
 /// `Enum.TryParse<IndexerFlags>(text, ignoreCase)`: the names (or the
 /// number) the history stored, back to bits; `None` for text that is not a
 /// flag list.
@@ -472,6 +505,25 @@ mod tests {
         assert!(MovieQuality::weight(30) > MovieQuality::weight(7));
         assert!(MovieQuality::weight(22) > MovieQuality::weight(31));
         assert_eq!(MovieQuality::by_id(999), MovieQuality::UNKNOWN);
+    }
+
+    #[test]
+    fn feed_languages_and_flags_get_radarrs_numbers() {
+        use crate::indexers::rss::flags as feed;
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ids = languages_from_names(&names(&["english", "Hindi", "Thai", "Telugu", "Any", "Klingon"]));
+        let back: Vec<_> = ids.iter().map(|id| MovieLanguage::name_of(*id)).collect();
+        assert_eq!(back, ["English", "Hindi", "Thai", "Telugu"]);
+        assert_eq!(
+            indexer_flags_text(flags_from_feed(feed::FREELEECH | feed::INTERNAL | feed::SCENE)),
+            "G_Freeleech, G_Internal, G_Scene"
+        );
+        assert_eq!(
+            indexer_flags_text(flags_from_feed(
+                feed::FREELEECH75 | feed::FREELEECH25 | feed::NUKED
+            )),
+            "G_Freeleech75, G_Freeleech25, Nuked"
+        );
     }
 
     #[test]

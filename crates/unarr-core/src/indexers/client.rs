@@ -481,7 +481,9 @@ impl IndexerClient {
 }
 
 /// `IndexerBase.CleanupReleases`: distinct by GUID, indexer details filled
-/// in, the indexer's multi languages applied to `MULTi` releases. Lidarr's
+/// in, the indexer's multi languages applied to `MULTi` releases. The feed
+/// parser numbers languages and flags as Sonarr does; Radarr's own numbers
+/// are put in here. Lidarr's
 /// has no languages and prefixes each GUID with the indexer's id.
 fn cleanup(
     personality: Personality,
@@ -493,6 +495,10 @@ fn cleanup(
         .into_iter()
         .filter(|r| seen.insert(r.guid.clone()))
         .map(|mut r| {
+            if personality == Personality::Radarr {
+                r.languages = crate::movies::quality::languages_from_names(&r.language_names);
+                r.indexer_flags = crate::movies::quality::flags_from_feed(r.indexer_flags);
+            }
             if personality == Personality::Lidarr {
                 r.guid = format!("{}_{}", definition.id, r.guid);
             } else if r.languages.is_empty()
@@ -526,6 +532,49 @@ fn jackett_all(settings: &NewznabSettings) -> Option<ValidationFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sonarr and Radarr number languages and indexer flags differently
+    /// (27 is Hindi for the one, Romanian for the other), and share this
+    /// feed parser.
+    #[test]
+    fn a_feeds_languages_and_flags_get_the_personalitys_numbers() {
+        use crate::movies::quality::{indexer_flags_text, MovieLanguage};
+        const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>A.Movie.2026.1080p.WEB-DL-GRP</title><guid>1</guid><pubDate>Wed, 23 Dec 2026 00:00:00 +0000</pubDate><size>1</size><link>http://127.0.0.1/1</link><enclosure url="http://127.0.0.1/1" length="1" type="application/x-bittorrent"/><torznab:attr name="language" value="Hindi, Thai"/><torznab:attr name="tag" value="internal"/><torznab:attr name="downloadvolumefactor" value="0"/></item></channel></rss>"#;
+        let definition = IndexerDefinition {
+            id: 1,
+            name: "Tracker".into(),
+            enable_rss: true,
+            enable_automatic_search: true,
+            enable_interactive_search: true,
+            priority: 25,
+            download_client_id: 0,
+            season_search_maximum_single_episode_age: 0,
+            tags: Vec::new(),
+            kind: IndexerKind::Torznab,
+            settings: NewznabSettings::default(),
+        };
+        let parsed =
+            crate::indexers::rss::parse_feed(FEED, IndexerKind::Torznab, "http://127.0.0.1/api").unwrap();
+        let radarr = &cleanup(Personality::Radarr, &definition, parsed.clone())[0];
+        let names: Vec<_> = radarr
+            .languages
+            .iter()
+            .map(|id| MovieLanguage::name_of(*id))
+            .collect();
+        assert_eq!(names, ["Hindi", "Thai"]);
+        assert_eq!(
+            indexer_flags_text(radarr.indexer_flags),
+            "G_Freeleech, G_Internal"
+        );
+        let sonarr = &cleanup(Personality::Sonarr, &definition, parsed)[0];
+        let names: Vec<_> = sonarr
+            .languages
+            .iter()
+            .map(|id| crate::quality::Language::by_id(*id).name)
+            .collect();
+        assert_eq!(names, ["Hindi", "Thai"]);
+        assert_eq!(sonarr.indexer_flags, 1 | 8);
+    }
 
     /// An interactive search tells only Unarr's own Prowlarr, by its API
     /// key: another indexer never sees a header the original does not send.

@@ -70,6 +70,10 @@ pub struct ReleaseInfo {
     pub tmdb_id: i64,
     pub publish_date: DateTime<Utc>,
     pub languages: Vec<i64>,
+    /// The language names as the feed spells them. Radarr numbers languages
+    /// its own way, so `client::cleanup` maps its releases from these.
+    #[serde(skip)]
+    pub language_names: Vec<String>,
     pub indexer_flags: i64,
     pub magnet_url: Option<String>,
     pub info_hash: Option<String>,
@@ -102,6 +106,7 @@ impl Default for ReleaseInfo {
             tmdb_id: 0,
             publish_date: DateTime::<Utc>::UNIX_EPOCH,
             languages: Vec::new(),
+            language_names: Vec::new(),
             indexer_flags: 0,
             magnet_url: None,
             info_hash: None,
@@ -707,7 +712,8 @@ fn parse_item(
     let size = attr(item, ns, "size")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or_else(|| enclosure.as_ref().map(|e| e.length).unwrap_or(0));
-    let languages = parse_languages(item, ns);
+    let language_names = parse_language_names(item, ns);
+    let languages = sonarr_languages(&language_names);
     let tvdb_id = attr(item, ns, "tvdbid").and_then(|v| v.parse().ok()).unwrap_or(0);
     let tv_rage_id = attr(item, ns, "rageid").and_then(|v| v.parse().ok()).unwrap_or(0);
     let imdb_id = attr(item, ns, "imdb")
@@ -736,6 +742,7 @@ fn parse_item(
         tmdb_id: attr(item, ns, "tmdbid").and_then(|v| v.parse().ok()).unwrap_or(0),
         publish_date,
         languages,
+        language_names,
         indexer_flags: 0,
         magnet_url: None,
         info_hash: None,
@@ -815,8 +822,8 @@ fn parse_item(
 }
 
 /// `GetLanguages`: `attr name="language"` values or `<language>` elements,
-/// comma separated, mapped by English name.
-fn parse_languages(item: Node<'_, '_>, ns: &str) -> Vec<i64> {
+/// comma separated.
+fn parse_language_names(item: Node<'_, '_>, ns: &str) -> Vec<String> {
     let mut values: Vec<String> = attrs(item, ns, "language")
         .into_iter()
         .map(str::to_string)
@@ -829,18 +836,26 @@ fn parse_languages(item: Node<'_, '_>, ns: &str) -> Vec<i64> {
             .map(str::to_string)
             .collect();
     }
-    let mut out = Vec::new();
-    for v in values {
-        for name in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(l) = crate::quality::LANGUAGES
+    values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `IsoLanguages.FindByName` for each name, with Sonarr's language ids.
+fn sonarr_languages(names: &[String]) -> Vec<i64> {
+    names
+        .iter()
+        .filter_map(|name| {
+            crate::quality::LANGUAGES
                 .iter()
                 .find(|l| l.name.eq_ignore_ascii_case(name))
-            {
-                out.push(l.id);
-            }
-        }
-    }
-    out
+        })
+        .map(|l| l.id)
+        .collect()
 }
 
 fn rand_guid() -> u128 {
