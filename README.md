@@ -179,7 +179,8 @@ health check.
 - Automatic import and renaming of completed downloads. Media info needs
   [`ffprobe`](https://johnvansickle.com/ffmpeg/), which the image does not
   include: mount a static build at `/usr/local/bin/ffprobe`.
-- Notifications: Discord, webhook, Plex.
+- Notifications: Discord, webhook, Plex, Emby and Jellyfin, email, custom
+  scripts.
 - Import lists: Simkl, plus IMDb and TMDb for Radarr.
 - Prowlarr's indexers, FlareSolverr, proxies, and sync with Sonarr, Radarr
   and Lidarr.
