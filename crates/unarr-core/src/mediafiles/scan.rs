@@ -362,6 +362,9 @@ pub fn scan(
     };
     let series2 = series.clone();
     db.call_blocking(move |conn| super::extras::import_existing(conn, &series2, &possible, now))?;
+    if Path::new(&series.path).is_dir() {
+        super::metadata::after_scan(db, &env.config, series, now)?;
+    }
     tracing::info!("Completed scanning disk for {}", series.title);
     unmonitor_missing(db, &env.config, &events)?;
     events.push(ImportEvent::SeriesScanned { series_id: series.id });

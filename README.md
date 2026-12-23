@@ -194,7 +194,7 @@ health check.
 
 - Other download clients, notifications and import lists (Trakt, plain RSS).
   If you have one set up, it is kept but does nothing.
-- Metadata files for Kodi or Emby.
+- Metadata files for Kodi or Emby, other than an episode's `.nfo`.
 - Import scripts.
 - HTTPS (use a reverse proxy) and OIDC sign-in.
 - Languages other than English.

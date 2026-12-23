@@ -11,6 +11,16 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- Sonarr writes the `.nfo` of an episode file when *Kodi (XBMC) / Emby* is
+  on in *Settings > Metadata* with *Episode Metadata*, after an import and
+  after a scan, and takes over those the original wrote. **An imported
+  consumer that is on starts writing after this upgrade**; turn it off
+  first if you do not want that. *Differs* from the original: a file that
+  says the same but for the digits of its frame rate is not rewritten; a
+  Kodi `.nfo` found earlier is kept as the consumer's, not renamed
+  `-orig`; an `-orig` Unarr does not know is not overwritten; an episode
+  file without episodes gets none. The series' `.nfo` and the images are
+  not written.
 - *Plex Watchlist* and *Plex Watchlist RSS* import lists are fetched in
   Sonarr and Radarr, the sign-in through plex.tv included: a watchlist's
   shows go to Sonarr, its movies to Radarr. **An imported list of either

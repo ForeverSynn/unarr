@@ -40,6 +40,7 @@ const SONARR_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/sonarr/0009_extra_files.sql"),
     include_str!("../migrations/shared/0010_update_history.sql"),
     include_str!("../migrations/sonarr/0011_decision_lookups.sql"),
+    include_str!("../migrations/sonarr/0012_metadata_files.sql"),
 ];
 
 /// Radarr's: the shared tables as they stood when the movie side was
@@ -614,7 +615,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         // The sequence existing unarr-sonarr.db files went through.
-        assert_eq!(v, 11);
+        assert_eq!(v, 12);
         // What every decided release looks up is indexed (issue #143).
         for index in ["scene_mappings_parse_term", "blocklist_series"] {
             let found: i64 = conn

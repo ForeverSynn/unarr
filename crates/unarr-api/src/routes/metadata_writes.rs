@@ -1,7 +1,8 @@
 //! Settings > Metadata, the writes Sonarr's `MetadataController` takes
 //! besides the save of a consumer (`providers::metadata_update`): add,
-//! test, action, delete. A consumer is stored and shown; nothing drives it,
-//! so no metadata file is written and a test has nothing to reach.
+//! test, action, delete. Of what a consumer can write, only Sonarr's
+//! episode `.nfo` is (`unarr_core::mediafiles::metadata`), and a test has
+//! nothing to reach.
 //! Radarr's `/metadata/test` is this one too: its controller shares the
 //! rules, and the schemas are looked up by the running personality.
 //!
