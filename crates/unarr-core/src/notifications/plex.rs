@@ -766,18 +766,24 @@ async fn refresh(
 
 /// `OsPath(MapTo) + (rootFolder - OsPath(MapFrom))`.
 pub(crate) fn mapped_root(root: &str, settings: &Settings) -> String {
-    if settings.map_to.trim().is_empty() {
-        return root.to_string();
+    mapped_path(root, &settings.map_from, &settings.map_to)
+}
+
+/// `OsPath(to) + (path - OsPath(from))`, the path itself without a `to`:
+/// how a media server sees a folder.
+pub(crate) fn mapped_path(path: &str, from: &str, to: &str) -> String {
+    if to.trim().is_empty() {
+        return path.to_string();
     }
-    let from = settings.map_from.trim_end_matches('/');
-    let to = settings.map_to.trim_end_matches('/');
+    let from = from.trim_end_matches('/');
+    let to = to.trim_end_matches('/');
     // `OsPath` subtraction: the root itself maps to `MapTo` alone.
-    let mapped = if crate::mediafiles::path_equals(root, from) {
+    let mapped = if crate::mediafiles::path_equals(path, from) {
         to.to_string()
     } else {
-        crate::mediafiles::join(to, crate::mediafiles::relative_path(from, root))
+        crate::mediafiles::join(to, crate::mediafiles::relative_path(from, path))
     };
-    tracing::trace!("mapping path from {root} to {mapped} for partial scan");
+    tracing::trace!("mapping path from {path} to {mapped} for partial scan");
     mapped
 }
 

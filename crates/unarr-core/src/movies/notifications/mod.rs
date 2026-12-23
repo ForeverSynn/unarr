@@ -41,8 +41,9 @@ use crate::movies::import::events::{MovieFileRenamed, MovieImportEvent};
 use crate::movies::import::local::{DeletedMovieFile, GrabbedMovieRelease};
 use crate::movies::model::{Movie, MovieFile};
 use crate::notifications::{
-    custom_script as base_script, discord as base_discord, plex as base_plex, script::Variables,
-    webhook as base_webhook, ApplicationUpdateMessage, Context, Kind, Notifier, TestOutcome,
+    custom_script as base_script, discord as base_discord, email, media_browser, media_browser::Item,
+    plain::Plain, plex as base_plex, script::Variables, webhook as base_webhook, ApplicationUpdateMessage,
+    Context, Kind, Notifier, TestOutcome,
 };
 use crate::validation::ValidationFailure;
 
@@ -107,8 +108,10 @@ pub struct Supports {
 }
 
 impl Supports {
-    /// What Radarr's `Discord`, `Webhook` and `PlexServer` declare:
-    /// everything for the first two; for Plex the events that change the
+    /// What Radarr's `Discord`, `Webhook`, `Email`, `MediaBrowser` and
+    /// `PlexServer` declare: everything for the first two; all but the
+    /// rename for the e-mail, all but the movie added and the manual
+    /// interaction for Emby and Jellyfin; for Plex the events that change the
     /// library's files (`OnDownload`, `OnMovieRename`, `OnMovieFileDelete`,
     /// `OnMovieDelete`), with `SupportsOnUpgrade` and
     /// `SupportsOnMovieFileDeleteForUpgrade` following `OnDownload` and
@@ -128,6 +131,33 @@ impl Supports {
                 on_health_restored: true,
                 on_application_update: true,
                 on_manual_interaction_required: true,
+            },
+            Kind::Email => Supports {
+                on_grab: true,
+                on_download: true,
+                on_upgrade: true,
+                on_movie_added: true,
+                on_movie_delete: true,
+                on_movie_file_delete: true,
+                on_movie_file_delete_for_upgrade: true,
+                on_health_issue: true,
+                on_health_restored: true,
+                on_application_update: true,
+                on_manual_interaction_required: true,
+                on_rename: false,
+            },
+            Kind::MediaBrowser => Supports {
+                on_grab: true,
+                on_download: true,
+                on_upgrade: true,
+                on_rename: true,
+                on_movie_delete: true,
+                on_movie_file_delete: true,
+                on_movie_file_delete_for_upgrade: true,
+                on_health_issue: true,
+                on_health_restored: true,
+                on_application_update: true,
+                ..Supports::default()
             },
             Kind::PlexServer => Supports {
                 on_download: true,
@@ -229,6 +259,10 @@ impl MovieNotificationDefinition {
             Some(Kind::Discord) => base_discord::Settings::from_value(&self.settings).validate(),
             Some(Kind::Webhook) => base_webhook::Settings::from_value(&self.settings).validate(),
             Some(Kind::PlexServer) => base_plex::Settings::from_value(&self.settings).validate(),
+            Some(Kind::MediaBrowser) => {
+                media_browser::Settings::from_value(&self.settings).validate(crate::Personality::Radarr)
+            }
+            Some(Kind::Email) => email::Settings::from_value(&self.settings).validate(),
             None if self.is_script() => base_script::Settings::from_value(&self.settings).validate(),
             None => Vec::new(),
         }
@@ -320,6 +354,18 @@ pub(crate) fn tag_labels(tags: &[Tag], movie: &Movie) -> Vec<String> {
 /// `Quality.Name` of a movie's quality model.
 pub(crate) fn quality_name(q: &QualityModel) -> &'static str {
     crate::movies::quality::MovieQuality::by_id(q.quality_id).name
+}
+
+/// Radarr's `NotificationService.GetMessage`.
+fn message_text(movie: &Movie, q: &QualityModel) -> String {
+    let proper = if q.version > 1 { " Proper" } else { "" };
+    format!(
+        "{} ({}) [{}{proper}] https://www.imdb.com/title/{}/",
+        movie.metadata.title,
+        movie.metadata.year,
+        quality_name(q),
+        movie.metadata.imdb_id.as_deref().unwrap_or(""),
+    )
 }
 
 /// `MediaCoverService.CoverExistsCheckWindow`: how long after a movie was
@@ -533,7 +579,15 @@ impl MovieNotifier {
             let result = match def.kind() {
                 Some(Kind::Discord) => discord::on_grab(self.base.http(), &def, &message, &ctx).await,
                 Some(Kind::Webhook) => webhook::on_grab(self.base.http(), &def, &message, &ctx).await,
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = message_text(movie, &message.quality);
+                        let body = format!("{text} sent to queue.");
+                        Plain::new("Movie Grabbed", text).body(body)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnGrab", now, result).await;
         }
@@ -649,6 +703,16 @@ impl MovieNotifier {
                     self.plex_update_if_enabled(&def, message.movie).await;
                     Ok(())
                 }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = message_text(message.movie, &message.file.quality);
+                        let body = format!("{text} Downloaded and sorted.");
+                        Plain::new("Movie Downloaded", text)
+                            .body(body)
+                            .changed(Item::movie(message.movie), media_browser::CREATED)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
                 None => Ok(()),
             };
             self.deliver(&def, "OnDownload", now, result).await;
@@ -696,6 +760,16 @@ impl MovieNotifier {
                     self.plex_update_if_enabled(&def, message.movie).await;
                     Ok(())
                 }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = message_text(message.movie, &message.file.quality);
+                        let body = format!("{text} deleted.");
+                        Plain::new("Movie File Deleted", text)
+                            .body(body)
+                            .changed(Item::movie(message.movie), media_browser::DELETED)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
                 None => Ok(()),
             };
             self.deliver(&def, "OnMovieFileDelete", now, result).await;
@@ -738,7 +812,15 @@ impl MovieNotifier {
                 let result = match def.kind() {
                     Some(Kind::Discord) => discord::on_movie_added(self.base.http(), &def, movie, &ctx).await,
                     Some(Kind::Webhook) => webhook::on_movie_added(self.base.http(), &def, movie, &ctx).await,
-                    _ => Ok(()),
+                    Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                        let event = {
+                            let title = movie.metadata.title.clone();
+                            let body = format!("{title} added to library.");
+                            Plain::new("Movie Added", title).body(body).email_only()
+                        };
+                        self.base.tell(kind, &def.settings, event).await
+                    }
+                    Some(Kind::PlexServer) | None => Ok(()),
                 };
                 let failed = result.is_err();
                 self.deliver(&def, "OnMovieAdded", now, result).await;
@@ -802,6 +884,17 @@ impl MovieNotifier {
                         }
                         Ok(())
                     }
+                    // `MediaBrowser.OnMovieDelete` does nothing when the files stayed.
+                    Some(Kind::MediaBrowser) if !deleted_files => Ok(()),
+                    Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                        let event = {
+                            let text =
+                                format!("{} - {}", movie.metadata.title, message.deleted_files_message());
+                            Plain::new("Movie Deleted", text)
+                                .changed(Item::movie(movie), media_browser::DELETED)
+                        };
+                        self.base.tell(kind, &def.settings, event).await
+                    }
                     None => Ok(()),
                 };
                 self.deliver(&def, "OnMovieDelete", now, result).await;
@@ -833,6 +926,10 @@ impl MovieNotifier {
                 Some(Kind::PlexServer) => {
                     self.plex_update_if_enabled(&def, movie).await;
                     Ok(())
+                }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::change_only(Item::movie(movie), media_browser::MODIFIED);
+                    self.base.tell(kind, &def.settings, event).await
                 }
                 None => Ok(()),
             };
@@ -912,7 +1009,14 @@ impl MovieNotifier {
                     webhook_built |= movie.is_some();
                     webhook::on_manual_interaction_required(self.base.http(), &def, &message, &ctx).await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::manual_interaction(match movie {
+                        Some(movie) => message_text(movie, &message.quality.unwrap_or_default()),
+                        None => tracked.item.title.clone(),
+                    });
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnManualInteractionRequired", now, result)
                 .await;
@@ -953,7 +1057,11 @@ impl MovieNotifier {
                     )
                     .await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::health(&check.message, false);
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnHealthIssue", now, result).await;
         }
@@ -986,7 +1094,11 @@ impl MovieNotifier {
                 Some(Kind::Webhook) => {
                     webhook::on_health_restored(self.base.http(), &def, previous, &self.base.identity()).await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::health(&previous.message, true);
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnHealthRestored", now, result).await;
         }
@@ -1025,7 +1137,11 @@ impl MovieNotifier {
                 Some(Kind::Webhook) => {
                     webhook::on_application_update(self.base.http(), &def, update, &ctx).await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::application_update(&update.message);
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnApplicationUpdate", now, result).await;
         }
@@ -1061,13 +1177,16 @@ impl MovieNotifier {
     }
 
     /// `NotificationService.ProcessQueue`: every enabled connection, in
-    /// back-off or not, performs what it queued; only Plex queues
-    /// anything. What a failed update had taken off the queue is not put
+    /// back-off or not, performs what it queued; only Plex, Emby and
+    /// Jellyfin queue anything. What a failed update had taken off the queue is not put
     /// back, and the failure is logged, not recorded against the
     /// connection.
     pub async fn process_queue(&self, now: DateTime<Utc>) {
         let _one_at_a_time = self.flushing.lock().await;
         for def in self.available(now, false).await {
+            if def.kind() == Some(Kind::MediaBrowser) {
+                self.base.flush_media_browser(&def.settings).await;
+            }
             if def.kind() != Some(Kind::PlexServer) {
                 continue;
             }
@@ -1103,6 +1222,9 @@ impl MovieNotifier {
             }
             Some(Kind::PlexServer) => {
                 plex::test(&self.base, &base_plex::Settings::from_value(&def.settings)).await
+            }
+            Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                self.base.test_plain(kind, &def.settings).await
             }
             None if def.is_script() => {
                 let (application_url, tags) = self.base.context_parts().await;

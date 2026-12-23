@@ -1,5 +1,5 @@
 //! Lidarr's notifications, after its `NotificationService`, `Discord`,
-//! `Webhook` (`WebhookBase`) and `PlexServer`: what
+//! `Webhook` (`WebhookBase`), `PlexServer` and `Email`: what
 //! `crate::movies::notifications` is to Radarr, for music. The stored
 //! connections, their status and back-off and the transports are the
 //! series side's (`crate::notifications`); the event flags, the embeds,
@@ -33,8 +33,8 @@ use crate::notifications::plex::{
     Settings as PlexSettings,
 };
 use crate::notifications::{
-    bytes_to_string, script::Variables, timestamp, webhook as base_webhook, Context, Identity, Kind,
-    NotificationDefinition, Notifier, TestOutcome,
+    bytes_to_string, plain::Plain, script::Variables, timestamp, webhook as base_webhook, Context, Identity,
+    Kind, NotificationDefinition, Notifier, TestOutcome,
 };
 use crate::validation::ValidationFailure;
 
@@ -97,7 +97,9 @@ impl MusicNotificationDefinition {
     }
 
     pub fn kind(&self) -> Option<Kind> {
-        Kind::from_implementation(&self.implementation)
+        // Lidarr's `MediaBrowser` asks other routes than the series side's
+        // and the movie side's: not driven.
+        Kind::from_implementation(&self.implementation).filter(|k| *k != Kind::MediaBrowser)
     }
 
     /// A *Custom Script*, which the series side runs.
@@ -119,7 +121,7 @@ impl MusicNotificationDefinition {
     }
 }
 
-/// `SupportsOn*` of the three implementations Unarr drives, by the name
+/// `SupportsOn*` of the four implementations Unarr drives, by the name
 /// the resource gives the attribute.
 pub fn supports(kind: Kind, name: &str) -> Option<bool> {
     let all = matches!(kind, Kind::Discord | Kind::Webhook);
@@ -136,7 +138,10 @@ pub fn supports(kind: Kind, name: &str) -> Option<bool> {
     FLAGS
         .iter()
         .any(|f| format!("supports{}", f[..1].to_uppercase()) + &f[1..] == name)
-        .then_some(all || plex)
+        .then_some(match kind {
+            Kind::Email => !matches!(name, "supportsOnRename" | "supportsOnTrackRetag"),
+            _ => all || plex,
+        })
 }
 
 /// What a message reads of the library: the artist and the albums with
@@ -698,6 +703,20 @@ impl MusicNotifier {
                         .await
                         .map_err(base_webhook::send_error_message)
                 }
+                Some(kind @ Kind::Email) => {
+                    let event = {
+                        let titles: Vec<&str> = lib.albums.iter().map(|a| a.title.as_str()).collect();
+                        let proper = if quality.version > 1 { " Proper" } else { "" };
+                        let text = format!(
+                            "{} - {} - [{quality_name}{proper}]",
+                            lib.artist.metadata.name,
+                            titles.join(" + "),
+                        );
+                        let body = format!("{text} sent to queue.");
+                        Plain::new("Album Grabbed", text).body(body)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
                 _ => Ok(()),
             };
             self.base
@@ -893,7 +912,20 @@ impl MusicNotifier {
                     self.plex_update_if_enabled(&def, &lib.artist).await;
                     Ok(())
                 }
-                None => Ok(()),
+                Some(kind @ Kind::Email) => {
+                    let event = {
+                        let text = format!(
+                            "{} - {} ({} Tracks Imported)",
+                            lib.artist.metadata.name,
+                            album.title,
+                            ev.imported.len(),
+                        );
+                        let body = format!("{text} Downloaded and sorted.");
+                        Plain::new("Album Downloaded", text).body(body)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::MediaBrowser) | None => Ok(()),
             };
             self.base
                 .deliver_to(def.id, &def.name, "OnReleaseImport", now, result)
@@ -947,6 +979,10 @@ impl MusicNotifier {
                     base_webhook::send(self.base.http(), &settings, &o.done())
                         .await
                         .map_err(base_webhook::send_error_message)
+                }
+                Some(kind @ Kind::Email) => {
+                    let event = Plain::new("Import Failed", message.clone());
+                    self.base.tell(kind, &def.settings, event).await
                 }
                 _ => Ok(()),
             };
@@ -1016,7 +1052,7 @@ impl MusicNotifier {
                     self.plex_update_if_enabled(&def, &lib.artist).await;
                     Ok(())
                 }
-                None => Ok(()),
+                Some(Kind::MediaBrowser | Kind::Email) | None => Ok(()),
             };
             self.base
                 .deliver_to(def.id, &def.name, "OnRename", now, result)
@@ -1139,6 +1175,10 @@ impl MusicNotifier {
                     base_webhook::send(self.base.http(), &settings, &o.done())
                         .await
                         .map_err(base_webhook::send_error_message)
+                }
+                Some(kind @ Kind::Email) => {
+                    let event = Plain::new("Download Failed", info.message.clone());
+                    self.base.tell(kind, &def.settings, event).await
                 }
                 _ => Ok(()),
             };
@@ -1285,7 +1325,21 @@ impl MusicNotifier {
                     }
                     Ok(())
                 }
-                None => Ok(()),
+                Some(kind @ Kind::Email) => {
+                    let event = {
+                        let (title, text) = match (deleted, album) {
+                            (None, _) => ("Artist Added", message.to_string()),
+                            (Some(_), None) => {
+                                let name = &lib.artist.metadata.name;
+                                ("Artist Deleted", format!("{name} - {message}"))
+                            }
+                            (Some(_), Some(a)) => ("Album Deleted", format!("{} - {message}", a.title)),
+                        };
+                        Plain::new(title, text)
+                    };
+                    self.base.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::MediaBrowser) | None => Ok(()),
             };
             self.base.deliver_to(def.id, &def.name, event, now, result).await;
         }
@@ -1370,7 +1424,8 @@ impl MusicNotifier {
                 )
                 .await
             }
-            None => TestOutcome::Failures(vec![ValidationFailure::error(
+            Some(kind @ Kind::Email) => self.base.test_plain(kind, &def.settings).await,
+            Some(Kind::MediaBrowser) | None => TestOutcome::Failures(vec![ValidationFailure::error(
                 "",
                 &format!(
                     "Test was aborted due to an error: Unarr does not drive {} notifications yet",

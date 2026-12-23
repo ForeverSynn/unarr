@@ -324,7 +324,7 @@ mod tests {
     fn radarr_notifications_support_what_their_schema_says() {
         use unarr_core::movies::notifications::{Supports, FLAGS};
         use unarr_core::notifications::Kind;
-        for implementation in ["Discord", "Webhook", "PlexServer"] {
+        for implementation in ["Discord", "Webhook", "PlexServer", "MediaBrowser", "Email"] {
             let schema = lookup(
                 Personality::Radarr,
                 SchemaKind::Provider(ProviderKind::Notification),
