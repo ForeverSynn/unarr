@@ -204,6 +204,36 @@ fn query_string(pairs: &[(&str, String)]) -> String {
         .join("&")
 }
 
+/// `PlexTvService.GetWatchlist`'s query: one page of the watchlist of the
+/// token's user, of one kind of media, the last added first.
+pub(crate) async fn watchlist_query(
+    notifier: &Notifier,
+    token: &str,
+    media_type: &str,
+    size: usize,
+    start: usize,
+) -> String {
+    let identity = notifier.identity();
+    let mut query: Vec<(&str, String)> = vec![
+        ("clientID", client_identifier(notifier).await),
+        ("context[device][product]", identity.app_name),
+        ("context[device][platform]", "Windows".into()),
+        ("context[device][platformVersion]", "7".into()),
+        ("context[device][version]", identity.app_version),
+        ("includeFields", "title,type,year,ratingKey".into()),
+        ("excludeElements", "Image".into()),
+        ("includeGuids", "1".into()),
+        ("sort", "watchlistedAt:desc".into()),
+        ("type", media_type.into()),
+        ("X-Plex-Container-Size", size.to_string()),
+        ("X-Plex-Container-Start", start.to_string()),
+    ];
+    if !token.trim().is_empty() {
+        query.push(("X-Plex-Token", token.to_string()));
+    }
+    query_string(&query)
+}
+
 /// What an action of the connection raises, as the originals' exception
 /// handler answers it.
 #[derive(Debug, Clone, PartialEq)]

@@ -2,12 +2,15 @@
 //! the library is checked against the lists (`ImportListSyncService`,
 //! `FetchAndParseImportListService`, `ImportListStatusService`).
 //!
-//! Only Simkl's user watchlist is fetched. The other implementations keep
-//! their settings and are skipped by the sync.
+//! Simkl's user watchlist and Plex's two (the user's own, and one's RSS
+//! feed) are fetched. The other implementations keep their settings and
+//! are skipped by the sync.
 
+pub mod plex;
 pub mod simkl;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
@@ -16,6 +19,7 @@ use crate::db::Db;
 use crate::indexers::status;
 use crate::metadata::{MetadataProvider, Upstreams};
 use crate::model::{NewItemMonitor, Provider, ProviderKind, SeriesType};
+use crate::notifications::Notifier;
 use crate::store;
 use crate::store::import_lists::ListItem;
 use crate::tv::series::{NewSeries, WriteError};
@@ -66,7 +70,7 @@ impl Definition {
 
     /// Whether this is a list the sync knows how to fetch.
     pub fn supported(&self) -> bool {
-        self.implementation == simkl::IMPLEMENTATION
+        self.implementation == simkl::IMPLEMENTATION || plex::is_plex(&self.implementation)
     }
 }
 
@@ -101,19 +105,27 @@ pub struct Outcome {
 }
 
 /// The import lists' service: the database, and the way out to the lists.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImportLists {
     db: Db,
     client: reqwest::Client,
     upstreams: Upstreams,
+    notifier: Arc<Notifier>,
 }
 
 impl ImportLists {
-    pub fn new(db: Db, client: reqwest::Client, upstreams: Upstreams) -> ImportLists {
+    /// `notifier` knows how Unarr introduces itself to plex.tv.
+    pub fn new(
+        db: Db,
+        client: reqwest::Client,
+        upstreams: Upstreams,
+        notifier: Arc<Notifier>,
+    ) -> ImportLists {
         ImportLists {
             db,
             client,
             upstreams,
+            notifier,
         }
     }
 
@@ -121,6 +133,8 @@ impl ImportLists {
     pub fn validate_settings(provider: &Provider) -> Vec<ValidationFailure> {
         if provider.implementation == simkl::IMPLEMENTATION {
             simkl::Settings::from_json(&provider.settings).validate()
+        } else if plex::is_plex(&provider.implementation) {
+            plex::validate(&provider.implementation, &provider.settings)
         } else {
             Vec::new()
         }
@@ -129,16 +143,21 @@ impl ImportLists {
     /// `HttpImportListBase.TestConnection`: the list answers, with
     /// something. An implementation that is not fetched passes untested.
     pub async fn test(&self, provider: &Provider) -> Vec<ValidationFailure> {
-        if provider.implementation != simkl::IMPLEMENTATION {
+        let fetched = if plex::is_plex(&provider.implementation) {
+            self.plex_items(&provider.implementation, &provider.settings, plex::Extent::First)
+                .await
+        } else if provider.implementation == simkl::IMPLEMENTATION {
+            let settings = simkl::Settings::from_json(&provider.settings);
+            simkl::fetch_items(&self.client, &self.upstreams, &settings).await
+        } else {
             tracing::warn!(
                 "Import list {} ({}) is not supported and was not tested",
                 provider.name,
                 provider.implementation
             );
             return Vec::new();
-        }
-        let settings = simkl::Settings::from_json(&provider.settings);
-        match simkl::fetch_items(&self.client, &self.upstreams, &settings).await {
+        };
+        match fetched {
             Ok(items) if items.is_empty() => vec![ValidationFailure::warning(
                 "",
                 "No results were returned from your import list, please check your settings and the log for details.",
@@ -169,7 +188,38 @@ impl ImportLists {
         }
     }
 
-    /// `RequestAction`: the sign-in's steps; anything else is `{}`.
+    /// The shows of one of Plex's lists.
+    async fn plex_items(
+        &self,
+        implementation: &str,
+        settings: &Value,
+        extent: plex::Extent,
+    ) -> Result<Vec<ListItem>, simkl::Failure> {
+        let found = plex::fetch_items(
+            &self.client,
+            &self.upstreams,
+            &self.notifier,
+            implementation,
+            settings,
+            plex::Media::Show,
+            extent,
+        )
+        .await?;
+        Ok(found
+            .into_iter()
+            .map(|f| ListItem {
+                title: f.title,
+                year: f.year,
+                tvdb_id: f.tvdb_id,
+                tmdb_id: f.tmdb_id,
+                imdb_id: f.imdb_id,
+                ..ListItem::default()
+            })
+            .collect())
+    }
+
+    /// `RequestAction`: Simkl's sign-in; anything else is `{}`. Plex's
+    /// answers through its connection's ([`plex::action`]).
     pub async fn action(
         &self,
         provider: &Provider,
@@ -217,17 +267,23 @@ impl ImportLists {
             .await
     }
 
-    /// `SimklImportBase.Fetch`: the list's items, or `None` when it could
+    /// `IImportList.Fetch`: the list's items, or `None` when it could
     /// not be asked (or had nothing new to say since the last sync).
     async fn fetch(&self, list: &Definition, now: DateTime<Utc>) -> anyhow::Result<Option<Vec<ListItem>>> {
-        let settings = simkl::Settings::from_json(&list.settings);
         let id = list.id;
-        let Some(settings) =
-            simkl::prepare(&self.db, &self.client, &self.upstreams, id, settings, now).await?
-        else {
-            return Ok(None);
+        let fetched = if plex::is_plex(&list.implementation) {
+            self.plex_items(&list.implementation, &list.settings, plex::Extent::All)
+                .await
+        } else {
+            let settings = simkl::Settings::from_json(&list.settings);
+            let Some(settings) =
+                simkl::prepare(&self.db, &self.client, &self.upstreams, id, settings, now).await?
+            else {
+                return Ok(None);
+            };
+            simkl::fetch_items(&self.client, &self.upstreams, &settings).await
         };
-        match simkl::fetch_items(&self.client, &self.upstreams, &settings).await {
+        match fetched {
             Ok(items) => {
                 self.record_success(id).await?;
                 // `CleanupListItems`.
@@ -341,6 +397,7 @@ impl ImportLists {
                         .call(move |conn| store::import_lists::sync_status(conn, id))
                         .await?
                         .last_info_sync;
+                    // Six hours for Simkl's list and for Plex's.
                     if last.is_some_and(|l| now < l + simkl::MIN_REFRESH_INTERVAL) {
                         tracing::trace!(
                             "Skipping refresh of Import List {} due to minimum refresh interval",
@@ -472,7 +529,7 @@ impl ImportLists {
                 monitor_new_items: list.monitor_new_items,
                 series_type: list.series_type,
                 tags: list.tags.clone(),
-                // Simkl names no seasons, so the list's preset applies.
+                // No list fetched names seasons: the list's preset applies.
                 seasons: Vec::new(),
                 add_options: Some(json!({
                     "ignoreEpisodesWithFiles": false,

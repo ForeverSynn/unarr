@@ -634,8 +634,6 @@ async fn radarrs_proxy_check_asks_through_radarrs_own_proxy() {
 /// too, which is the caller's to do.
 #[tokio::test]
 async fn cleaning_the_library_says_whether_the_folders_go() {
-    use unarr_core::movies::importlists::MovieImportLists;
-
     for (level, folders_go) in [("removeAndKeep", false), ("removeAndDelete", true)] {
         let mock = Mock::start(fixtures_dir(), 0).await.unwrap();
         let db = fixture_db(&mock).await;
@@ -667,14 +665,13 @@ async fn cleaning_the_library_says_whether_the_folders_go() {
         .await
         .unwrap();
 
-        let outcome = MovieImportLists::new(
-            db.clone(),
-            unarr_core::http::shared().clone(),
-            unarr_core::metadata::Upstreams::mock(&mock.url()),
-        )
-        .clean_library()
-        .await
-        .unwrap();
+        let outcome = runtime(&db)
+            .await
+            .0
+            .movie_import_lists()
+            .clean_library()
+            .await
+            .unwrap();
         let (deleted, delete_files) = outcome.removed.expect("a movie was removed");
         let ids: Vec<i64> = deleted.movies.iter().map(|m| m.id).collect();
         assert_eq!(ids, [70], "{level}");

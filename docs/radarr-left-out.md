@@ -79,11 +79,11 @@ skipped without a health message. Import lists behave as described below.
   Telegram, Trakt, Twitter, Kodi. Radarr 7's Ntfy headers are a surface
   only.
 - **Import lists**: IMDb lists (`IMDbListImport`), Simkl's user
-  watchlist (`SimklUserImport`, since #56; §18) and the six TMDb lists
+  watchlist (`SimklUserImport`, since #56; §18), Plex's watchlist and its
+  RSS feed (`PlexImport`, `PlexRssImport`) and the six TMDb lists
   (Company, Keyword, List, Person, Popular, User, since #179) are fetched
   (`crates/unarr-core/src/movies/importlists.rs`, `movies/tmdb.rs`). Not
-  fetched (12): CouchPotato, Plex watchlist, Plex RSS, RSS, Radarr,
-  Radarr list, StevenLu (both), the four Trakt lists (Radarr 7's Smart
+  fetched (10): CouchPotato, RSS, Radarr, Radarr list, StevenLu (both), the four Trakt lists (Radarr 7's Smart
   List a surface only). These are saved, pass their test untested
   with a log warning, and are skipped at each sync with a warning. Since
   they are never fetched, they never fail, so `ImportListStatusCheck`

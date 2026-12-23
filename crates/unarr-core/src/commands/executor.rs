@@ -570,6 +570,7 @@ impl Runtime {
             self.db.clone(),
             self.http().clone(),
             self.augment().upstreams().clone(),
+            self.notifier.clone(),
         )
     }
 
@@ -578,6 +579,7 @@ impl Runtime {
             self.db.clone(),
             crate::http::shared().clone(),
             self.augment().upstreams().clone(),
+            self.notifier.clone(),
         )
     }
 

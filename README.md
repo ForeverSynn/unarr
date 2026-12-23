@@ -181,7 +181,7 @@ health check.
   include: mount a static build at `/usr/local/bin/ffprobe`.
 - Notifications: Discord, webhook, Plex, Emby and Jellyfin, email, custom
   scripts.
-- Import lists: Simkl, plus IMDb and TMDb for Radarr.
+- Import lists: Simkl and Plex watchlists, plus IMDb and TMDb for Radarr.
 - Prowlarr's indexers, FlareSolverr, proxies, and sync with Sonarr, Radarr
   and Lidarr.
 - Fewer requests to your indexers: a search repeated within 15 minutes is
@@ -192,7 +192,7 @@ health check.
 
 ### What it does not do
 
-- Other download clients, notifications and import lists (Trakt, Plex, RSS).
+- Other download clients, notifications and import lists (Trakt, plain RSS).
   If you have one set up, it is kept but does nothing.
 - Metadata files for Kodi or Emby.
 - Import scripts.

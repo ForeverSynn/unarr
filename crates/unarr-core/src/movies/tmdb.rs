@@ -384,6 +384,7 @@ impl Settings {
             tmdb_id: m["id"].as_i64().unwrap_or(0),
             title: m["title"].as_str().unwrap_or("").to_string(),
             imdb_id: None,
+            year: 0,
         };
         let entries = |key: &str| json[key].as_array().cloned().unwrap_or_default();
         let mut movies: Vec<ListMovie> = match self.kind {

@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Map, Value};
 use unarr_core::commands::{CommandBody, CommandPriority, CommandTrigger};
-use unarr_core::importlists::ImportLists;
+use unarr_core::importlists::{plex, ImportLists};
 use unarr_core::model::{Provider, ProviderKind};
 use unarr_core::movies::importlists::MovieImportLists;
 use unarr_core::store;
@@ -558,6 +558,12 @@ pub async fn action(
     let provider = to_model(state.personality(), &body, id, existing.as_ref())?;
     let query = Params::from_uri(&uri);
     let runtime = state.commands()?;
+    if plex::is_plex(&provider.implementation) {
+        return plex::action(runtime.notifier(), &provider, &name, query.pairs())
+            .await
+            .map(Json)
+            .map_err(super::notification_writes::plex_action_error);
+    }
     let answer = if movies(&state) {
         runtime
             .movie_import_lists()
