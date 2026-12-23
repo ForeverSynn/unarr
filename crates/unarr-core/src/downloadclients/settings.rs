@@ -530,7 +530,7 @@ fn nullable(s: &str) -> Value {
 }
 
 /// `ValidHost`: not empty, then a host name or IP address without a scheme.
-fn valid_host(host: &str) -> Vec<ValidationFailure> {
+pub(crate) fn valid_host(host: &str) -> Vec<ValidationFailure> {
     let mut f = Vec::new();
     if blank(host) {
         f.push(ValidationFailure::setting_not_empty("Host", json!(host)));
@@ -564,6 +564,11 @@ fn valid_port(port: i64) -> Option<ValidationFailure> {
 
 /// `ValidUrlBase`: a path, not a URL (`^(?!\/?https?://[-_a-z0-9.]+)`).
 fn valid_url_base(app: App, url_base: &str) -> Option<ValidationFailure> {
+    valid_url_base_for(&app.name.to_lowercase(), url_base)
+}
+
+/// The same, with the path the message gives as an example.
+pub(crate) fn valid_url_base_for(example: &str, url_base: &str) -> Option<ValidationFailure> {
     if blank(url_base) {
         return None;
     }
@@ -577,7 +582,7 @@ fn valid_url_base(app: App, url_base: &str) -> Option<ValidationFailure> {
     looks_like_url.then(|| {
         ValidationFailure::setting(
             "UrlBase",
-            &format!("Must be a valid URL path (ie: '/{}')", app.name.to_lowercase()),
+            &format!("Must be a valid URL path (ie: '/{example}')"),
             json!(url_base),
         )
     })

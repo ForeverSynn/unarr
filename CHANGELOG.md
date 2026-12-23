@@ -11,6 +11,18 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- *Emby / Jellyfin* connections work in Sonarr and Radarr: the folder of a
+  series or a movie that was imported, renamed or deleted is reported to
+  the server, which scans that folder alone, and *Send Notifications*
+  writes to the administrators of an Emby. *Email* connections work in all
+  four, for every event the original mails, over STARTTLS or TLS, held to
+  *Certificate Validation*. **An imported connection of either kind starts
+  sending after this upgrade**; turn it off first if you do not want that.
+  *Differs* from the originals: a server that refuses a message (Jellyfin
+  has no route for them) is still told of the changed folder; one folder it
+  cannot take does not keep back the others; mail servers are signed in to
+  with PLAIN or LOGIN only. Lidarr's *Emby / Jellyfin* is still kept and
+  not driven.
 - Sonarr, Radarr, Prowlarr and Lidarr run *Custom Script* connections, for
   every event, with the original's variables (#205). **If you imported one
   of them with such a connection, its script starts running after this

@@ -3,25 +3,30 @@
 //! connections of kind Notification, which of them a given event reaches
 //! (its `on*` flag, its tags against the series', the back-off of one that
 //! keeps failing) and the implementations Unarr drives: Discord, a generic
-//! webhook, a Plex Media Server and a custom script. Other
-//! implementations are stored and listed as the originals would, but send
-//! nothing.
+//! webhook, a Plex Media Server, Emby or Jellyfin, e-mail and a custom
+//! script. Other implementations are stored and listed as the originals
+//! would, but send nothing.
 //!
 //! The runtime hands the events over as they happen: a grab, the import
 //! pipeline's events (`EpisodeImportedEvent`, `DownloadCompletedEvent`,
 //! `EpisodeFileDeletedEvent`, `SeriesRenamedEvent`,
-//! `ManualInteractionRequiredEvent`) and the health verdicts. Plex updates
-//! are queued per server and flushed on `ProcessQueue`, as the originals
+//! `ManualInteractionRequiredEvent`) and the health verdicts. Library
+//! updates (Plex, Emby and Jellyfin) are queued per server and flushed on `ProcessQueue`, as the originals
 //! do on `DownloadsProcessedEvent`, `DeleteCompletedEvent`,
 //! `RenameCompletedEvent` and `HealthCheckCompleteEvent`.
 
 pub mod custom_script;
 pub mod discord;
+pub mod email;
+pub mod media_browser;
+pub mod plain;
 pub mod plex;
 pub mod script;
 pub mod webhook;
 
 use crate::sync::Recover;
+use media_browser::Item;
+use plain::Plain;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -51,6 +56,9 @@ pub enum Kind {
     Discord,
     Webhook,
     PlexServer,
+    /// Emby and Jellyfin.
+    MediaBrowser,
+    Email,
 }
 
 impl Kind {
@@ -59,6 +67,8 @@ impl Kind {
             "Discord" => Some(Kind::Discord),
             "Webhook" => Some(Kind::Webhook),
             "PlexServer" => Some(Kind::PlexServer),
+            "MediaBrowser" => Some(Kind::MediaBrowser),
+            "Email" => Some(Kind::Email),
             _ => None,
         }
     }
@@ -169,6 +179,10 @@ impl NotificationDefinition {
             Some(Kind::Discord) => discord::Settings::from_value(&self.settings).validate(),
             Some(Kind::Webhook) => webhook::Settings::from_value(&self.settings).validate(),
             Some(Kind::PlexServer) => plex::Settings::from_value(&self.settings).validate(),
+            Some(Kind::MediaBrowser) => {
+                media_browser::Settings::from_value(&self.settings).validate(crate::Personality::Sonarr)
+            }
+            Some(Kind::Email) => email::Settings::from_value(&self.settings).validate(),
             None if self.is_script() => custom_script::Settings::from_value(&self.settings).validate(),
             None => Vec::new(),
         }
@@ -305,6 +319,8 @@ pub struct ImportCompleteMessage<'a> {
     pub destination_path: String,
     pub release_group: Option<&'a str>,
     pub release_quality: QualityModel,
+    /// `ParsedEpisodeInfo.FullSeason`.
+    pub full_season: bool,
 }
 
 /// `EpisodeDeleteMessage`.
@@ -362,6 +378,12 @@ pub struct Notifier {
     /// `MediaServerUpdateQueue`: the series whose Plex section awaits a
     /// refresh, per host, in the order they came.
     plex_pending: Mutex<HashMap<String, Vec<Series>>>,
+    /// The same for Emby and Jellyfin, per server address, for the series
+    /// and the movies alike.
+    media_browser_pending: Mutex<HashMap<String, Vec<media_browser::Pending>>>,
+    /// The certificate checks the mail server is held to: the
+    /// personality's, as its HTTP clients follow them.
+    outbound: std::sync::RwLock<crate::outbound::Handle>,
     /// `PlexTvService._cache`: when plex.tv was last pinged with each
     /// token; a day passes before the next ping.
     plex_tv_pings: Mutex<HashMap<String, std::time::Instant>>,
@@ -482,6 +504,8 @@ impl Notifier {
             identity: std::sync::RwLock::new(identity),
             plex_versions: Mutex::new(HashMap::new()),
             plex_pending: Mutex::new(HashMap::new()),
+            media_browser_pending: Mutex::new(HashMap::new()),
+            outbound: std::sync::RwLock::new(crate::outbound::process().clone()),
             plex_tv_pings: Mutex::new(HashMap::new()),
             upstreams: std::sync::RwLock::new(crate::metadata::Upstreams::real()),
         }
@@ -490,6 +514,12 @@ impl Notifier {
     /// Ask plex.tv through `upstreams`, as the metadata hosts are.
     pub fn set_upstreams(&self, upstreams: crate::metadata::Upstreams) {
         *self.upstreams.write().recover() = upstreams;
+    }
+
+    /// Hold the mail server to the certificate checks of `outbound`, the
+    /// settings of the personality this notifier is for.
+    pub fn set_outbound(&self, outbound: crate::outbound::Handle) {
+        *self.outbound.write().recover() = outbound;
     }
 
     /// The URL to ask for `url`, an absolute plex.tv one.
@@ -746,7 +776,15 @@ impl Notifier {
             let result = match def.kind() {
                 Some(Kind::Discord) => discord::on_grab(&self.http, &def, &message, &ctx).await,
                 Some(Kind::Webhook) => webhook::on_grab(&self.http, &def, &message, &ctx).await,
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = plain::episodes(series, &remote.episodes, &quality);
+                        let body = format!("{text} sent to queue.");
+                        Plain::new("Episode Grabbed", text).body(body)
+                    };
+                    self.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnGrab", now, result).await;
         }
@@ -810,6 +848,7 @@ impl Notifier {
                         destination_path: crate::mediafiles::longest_common_path(&paths),
                         release_group: parsed.release_group.as_deref(),
                         release_quality: parsed.quality.quality,
+                        full_season: parsed.full_season,
                     };
                     self.on_import_complete(&message, now).await;
                 }
@@ -841,6 +880,7 @@ impl Notifier {
                         destination_path: crate::mediafiles::longest_common_path(&paths),
                         release_group: parsed.release_group.as_deref(),
                         release_quality: parsed.quality.quality,
+                        full_season: parsed.full_season,
                     };
                     self.on_import_complete(&message, now).await;
                 }
@@ -914,6 +954,11 @@ impl Notifier {
                     self.plex_update_if_enabled(&def, series).await;
                     Ok(())
                 }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::new("Series Added", series.title.clone())
+                        .changed(Item::series(series), media_browser::CREATED);
+                    self.tell(kind, &def.settings, event).await
+                }
                 None => Ok(()),
             };
             self.deliver(&def, "OnSeriesAdd", now, result).await;
@@ -958,6 +1003,18 @@ impl Notifier {
                         }
                         Ok(())
                     }
+                    Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                        let event = {
+                            let files = if deleted_files {
+                                "Series removed and all files were deleted"
+                            } else {
+                                "Series removed, files were not deleted"
+                            };
+                            Plain::new("Series Deleted", format!("{} - {files}", one.title))
+                                .changed(Item::series(one), media_browser::DELETED)
+                        };
+                        self.tell(kind, &def.settings, event).await
+                    }
                     None => Ok(()),
                 };
                 self.deliver(&def, "OnSeriesDelete", now, result).await;
@@ -992,6 +1049,16 @@ impl Notifier {
                 Some(Kind::PlexServer) => {
                     self.plex_update_if_enabled(&def, message.series).await;
                     Ok(())
+                }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = plain::episodes(message.series, message.episodes, &message.file.quality);
+                        let body = format!("{text} Downloaded and sorted.");
+                        Plain::new("Episode Downloaded", text)
+                            .body(body)
+                            .changed(Item::series(message.series), media_browser::CREATED)
+                    };
+                    self.tell(kind, &def.settings, event).await
                 }
                 None => Ok(()),
             };
@@ -1029,6 +1096,22 @@ impl Notifier {
                 Some(Kind::PlexServer) => {
                     self.plex_update_if_enabled(&def, message.series).await;
                     Ok(())
+                }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let season = message.episodes.first().map_or(0, |e| e.season_number);
+                        let text = if message.full_season {
+                            plain::full_season(message.series, season, &message.release_quality)
+                        } else {
+                            plain::episodes(message.series, message.episodes, &message.release_quality)
+                        };
+                        let body = format!("All expected episode files in {text} downloaded and sorted.");
+                        Plain::new("Import Complete", text)
+                            .body(body)
+                            .unbranded()
+                            .changed(Item::series(message.series), media_browser::CREATED)
+                    };
+                    self.tell(kind, &def.settings, event).await
                 }
                 None => Ok(()),
             };
@@ -1072,6 +1155,16 @@ impl Notifier {
                     self.plex_update_if_enabled(&def, message.series).await;
                     Ok(())
                 }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = {
+                        let text = plain::episodes(message.series, message.episodes, &message.file.quality);
+                        let body = format!("{text} deleted.");
+                        Plain::new("Episode Deleted", text)
+                            .body(body)
+                            .changed(Item::series(message.series), media_browser::DELETED)
+                    };
+                    self.tell(kind, &def.settings, event).await
+                }
                 None => Ok(()),
             };
             self.deliver(&def, "OnEpisodeFileDelete", now, result).await;
@@ -1107,6 +1200,10 @@ impl Notifier {
                 Some(Kind::PlexServer) => {
                     self.plex_update_if_enabled(&def, series).await;
                     Ok(())
+                }
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::change_only(Item::series(series), media_browser::MODIFIED);
+                    self.tell(kind, &def.settings, event).await
                 }
                 None => Ok(()),
             };
@@ -1177,7 +1274,17 @@ impl Notifier {
                 Some(Kind::Webhook) => {
                     webhook::on_manual_interaction_required(&self.http, &def, message, &ctx).await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::manual_interaction(match message.series {
+                        Some(series) => {
+                            let quality = message.quality.unwrap_or_default();
+                            plain::episodes(series, message.episodes, &quality)
+                        }
+                        None => message.tracked.item.title.clone(),
+                    });
+                    self.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnManualInteractionRequired", now, result)
                 .await;
@@ -1211,7 +1318,11 @@ impl Notifier {
                     webhook::on_health(&self.http, &def, check, &self.identity(), false, &application_url)
                         .await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::health(&check.message, false);
+                    self.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnHealthIssue", now, result).await;
         }
@@ -1243,7 +1354,11 @@ impl Notifier {
                 Some(Kind::Webhook) => {
                     webhook::on_health(&self.http, &def, previous, &self.identity(), true, "").await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::health(&previous.message, true);
+                    self.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnHealthRestored", now, result).await;
         }
@@ -1285,7 +1400,11 @@ impl Notifier {
                     )
                     .await
                 }
-                _ => Ok(()),
+                Some(kind @ (Kind::MediaBrowser | Kind::Email)) => {
+                    let event = Plain::application_update(&update.message);
+                    self.tell(kind, &def.settings, event).await
+                }
+                Some(Kind::PlexServer) | None => Ok(()),
             };
             self.deliver(&def, "OnApplicationUpdate", now, result).await;
         }
@@ -1309,10 +1428,88 @@ impl Notifier {
         }
     }
 
+    /// An event for the connections that send a title and a line of text:
+    /// Emby or Jellyfin, which also has the change to report queued, and
+    /// e-mail.
+    ///
+    /// The original's `MediaBrowser` sends its message first, and a server
+    /// that refuses it (Jellyfin has no such route) is never told of the
+    /// change; here the change is queued all the same.
+    pub(crate) async fn tell(&self, kind: Kind, settings: &Value, event: Plain) -> Result<(), String> {
+        let app_name = self.identity().app_name;
+        match kind {
+            Kind::MediaBrowser => {
+                let settings = media_browser::Settings::from_value(settings);
+                if let Some((item, change)) = event.change.filter(|_| settings.update_library) {
+                    let mut pending = self.media_browser_pending.lock().recover();
+                    media_browser::enqueue(pending.entry(settings.address()).or_default(), item, change);
+                }
+                if !settings.notify || !event.to_media_browser {
+                    return Ok(());
+                }
+                let title = format!("{app_name} - {}", event.title);
+                media_browser::notify(&self.http, &settings, &app_name, &title, &event.message)
+                    .await
+                    .map_err(discord::send_error_message)
+            }
+            Kind::Email if event.to_email => {
+                let subject = if event.branded {
+                    format!("{app_name} - {}", event.title)
+                } else {
+                    event.title.to_string()
+                };
+                let outbound = self.outbound.read().recover().clone();
+                email::send(
+                    &email::Settings::from_value(settings),
+                    &outbound,
+                    &subject,
+                    &event.body,
+                )
+                .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The test of an Emby, Jellyfin or e-mail connection.
+    pub(crate) async fn test_plain(&self, kind: Kind, settings: &Value) -> TestOutcome {
+        let app_name = self.identity().app_name;
+        if kind == Kind::Email {
+            let outbound = self.outbound.read().recover().clone();
+            return email::test(&email::Settings::from_value(settings), &outbound, &app_name).await;
+        }
+        media_browser::test(
+            &self.http,
+            &media_browser::Settings::from_value(settings),
+            &app_name,
+        )
+        .await
+    }
+
+    /// `MediaBrowser.ProcessQueue`: what a connection's server has yet to
+    /// be told. Like Plex's, a failure is logged, not recorded.
+    pub(crate) async fn flush_media_browser(&self, settings: &Value) {
+        let settings = media_browser::Settings::from_value(settings);
+        let items = {
+            let mut pending = self.media_browser_pending.lock().recover();
+            pending.remove(&settings.address()).unwrap_or_default()
+        };
+        if items.is_empty() || !settings.update_library {
+            return;
+        }
+        tracing::debug!(count = items.len(), "performing library update");
+        if let Err(e) = media_browser::update_library(&self.http, &settings, &items).await {
+            tracing::warn!(host = %settings.host, error = %e, "failed to update Emby/Jellyfin host");
+        }
+    }
+
     /// `NotificationService.ProcessQueue`: every enabled connection flushes
-    /// what it queued; only Plex queues anything.
+    /// what it queued; only Plex, Emby and Jellyfin queue anything.
     pub async fn process_queue(&self, now: DateTime<Utc>) {
         for def in self.available(now, false).await {
+            if def.kind() == Some(Kind::MediaBrowser) {
+                self.flush_media_browser(&def.settings).await;
+            }
             if def.kind() != Some(Kind::PlexServer) {
                 continue;
             }
@@ -1380,6 +1577,7 @@ impl Notifier {
                 webhook::test(&self.http, def, &ctx).await
             }
             Some(Kind::PlexServer) => plex::test(self, &plex::Settings::from_value(&def.settings), now).await,
+            Some(kind @ (Kind::MediaBrowser | Kind::Email)) => self.test_plain(kind, &def.settings).await,
             None => TestOutcome::Failures(vec![ValidationFailure::error(
                 "",
                 &format!(
@@ -1594,6 +1792,9 @@ pub(crate) mod custom_script_tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+mod plain_tests;
 
 #[cfg(test)]
 mod tests {

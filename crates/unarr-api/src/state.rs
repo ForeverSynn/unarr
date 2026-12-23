@@ -422,6 +422,8 @@ impl AppState {
         if let Some(upstreams) = self.0.metadata.lock().recover().clone() {
             runtime.set_upstreams(upstreams);
         }
+        // The mail server is held to this personality's certificate checks.
+        runtime.notifier().set_outbound(self.http().outbound.clone());
         runtime.set_backup(self.backup_context());
         runtime.set_media_cover_dir(self.runtime().media_cover_dir.clone());
         runtime.set_host_hooks(self.host_hooks());

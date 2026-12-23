@@ -2354,7 +2354,8 @@ been 20 MB since 20 November 2026 (section 21.11).
   ffprobe mounted under `/usr/local/bin`) shows as a disk in both.
   Filtering mounts that are files would be a departure from the original;
   it is left as is.
-- Notifications beyond Discord, the webhook and Plex keep their settings
+- Notifications beyond Discord, the webhook, Plex, Emby/Jellyfin, e-mail
+  and custom scripts keep their settings
   and send nothing. Plex's sign-in through plex.tv and its server list
   are offered as the originals offer them (issue #16, 21 November 2026).
   Health notifications arm fifteen minutes after

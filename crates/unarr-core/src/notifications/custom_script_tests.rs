@@ -472,6 +472,7 @@ fn import_complete_gives_the_originals_variables() {
     let files = [file(None), bare_file(32, "Season 1/Firefly - S01E03.mkv")];
     let (client, release) = (client(), release());
     let message = ImportCompleteMessage {
+        full_season: false,
         series: &series,
         episodes: &episodes,
         files: &files,
@@ -540,6 +541,7 @@ fn import_complete_gives_the_originals_variables() {
     );
     // Not grabbed by Sonarr: the release's type is the first file's.
     let untracked = ImportCompleteMessage {
+        full_season: false,
         client: None,
         download_id: None,
         release: None,
