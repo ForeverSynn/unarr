@@ -11,6 +11,9 @@ an original (issue #9) is an entry of its own. How a version is cut:
 
 ## Unreleased
 
+- Prowlarr syncs its indexers to *Readarr* applications, its fork Chaptarr
+  included. **An imported Readarr application that is on starts syncing
+  after this upgrade.**
 - Sonarr writes the `.nfo` of an episode file when *Kodi (XBMC) / Emby* is
   on in *Settings > Metadata* with *Episode Metadata*, after an import and
   after a scan, and takes over those the original wrote. **An imported

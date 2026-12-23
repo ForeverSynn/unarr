@@ -1,10 +1,10 @@
-//! Prowlarr's applications: Sonarr, Radarr and Lidarr fed with
+//! Prowlarr's applications: Sonarr, Radarr, Lidarr and Readarr fed with
 //! Prowlarr's indexers through their own APIs, as the original's
-//! `ApplicationService`, `Sonarr`, `Radarr`, `Lidarr` and their `V3`/`V1`
+//! `ApplicationService`, `Sonarr`, `Radarr`, `Lidarr`, `Readarr` and their `V3`/`V1`
 //! proxies do (milestone 5e).
 //!
-//! The three classes are one here: they differ by the API's route, the
-//! search a remote indexer needs (TV, movie or music), the fields synced
+//! The four classes are one here: they differ by the API's route, the
+//! search a remote indexer needs (TV, movie, music or book), the fields synced
 //! and kept, Sonarr's anime categories, and the version their test asks.
 //! An application is reached over HTTP, Unarr's own Sonarr and Radarr in
 //! the same process included (decision 2), with Prowlarr's client (its
@@ -41,12 +41,14 @@ fn indexer_id_of_url(url: &str) -> Option<i64> {
     re.captures(url).ok()??.name("indexer")?.as_str().parse().ok()
 }
 
-/// The applications Unarr syncs: the three the maintainer runs.
+/// The applications Unarr syncs. Readarr's API is also that of its forks
+/// (Chaptarr), which Prowlarr serves as Readarr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppKind {
     Sonarr,
     Radarr,
     Lidarr,
+    Readarr,
 }
 
 impl AppKind {
@@ -55,6 +57,7 @@ impl AppKind {
             "Sonarr" => Some(AppKind::Sonarr),
             "Radarr" => Some(AppKind::Radarr),
             "Lidarr" => Some(AppKind::Lidarr),
+            "Readarr" => Some(AppKind::Readarr),
             _ => None,
         }
     }
@@ -64,12 +67,13 @@ impl AppKind {
             AppKind::Sonarr => "Sonarr",
             AppKind::Radarr => "Radarr",
             AppKind::Lidarr => "Lidarr",
+            AppKind::Readarr => "Readarr",
         }
     }
 
     fn api_route(self) -> &'static str {
         match self {
-            AppKind::Lidarr => "/api/v1",
+            AppKind::Lidarr | AppKind::Readarr => "/api/v1",
             _ => "/api/v3",
         }
     }
@@ -100,7 +104,7 @@ impl AppKind {
                 "seedCriteria.seedTime",
                 "rejectBlocklistedTorrentHashesWhileGrabbing",
             ],
-            AppKind::Lidarr => vec![
+            AppKind::Lidarr | AppKind::Readarr => vec![
                 "baseUrl",
                 "apiPath",
                 "apiKey",
@@ -122,6 +126,8 @@ impl AppKind {
                     "additionalParameters",
                 ][..],
                 AppKind::Lidarr => &["earlyReleaseLimit", "additionalParameters"][..],
+                // The original adds none for Readarr.
+                AppKind::Readarr => &[][..],
             });
         }
         fields
@@ -134,12 +140,13 @@ impl AppKind {
                 AppKind::Sonarr => caps.tv_available(),
                 AppKind::Radarr => caps.movie_available(),
                 AppKind::Lidarr => caps.music_available(),
+                AppKind::Readarr => caps.book_available(),
             }
     }
 }
 
 /// The fields of the application's resource Prowlarr serializes
-/// (`SonarrField` and its twins, alike for the three).
+/// (`SonarrField` and its twins, alike for the four).
 const FIELD_KEYS: [&str; 6] = ["name", "value", "type", "advanced", "section", "hidden"];
 
 /// `ApplicationSyncLevel`.
@@ -189,7 +196,7 @@ impl SyncLevel {
     }
 }
 
-/// `SonarrSettings`, `RadarrSettings`, `LidarrSettings`.
+/// `SonarrSettings`, `RadarrSettings`, `LidarrSettings`, `ReadarrSettings`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
     pub prowlarr_url: String,
@@ -225,6 +232,11 @@ impl AppSettings {
             AppKind::Lidarr => (
                 "http://localhost:8686",
                 &[3000, 3010, 3030, 3040, 3050, 3060],
+                &[],
+            ),
+            AppKind::Readarr => (
+                "http://localhost:8787",
+                &[3030, 7000, 7010, 7020, 7030, 7040, 7050, 7060],
                 &[],
             ),
         };
@@ -272,7 +284,7 @@ pub struct Application {
 
 impl Application {
     /// A stored application whose kind Unarr syncs; `None` for the others
-    /// (Readarr, Whisparr...), which are kept and shown.
+    /// (Whisparr, Mylar...), which are kept and shown.
     pub fn from_provider(p: &Provider) -> Option<Application> {
         let kind = AppKind::from_implementation(&p.implementation)?;
         Some(Application {
@@ -748,7 +760,9 @@ impl Applications {
             };
             match app.kind {
                 AppKind::Sonarr => set(&mut fields, "seedCriteria.seasonPackSeedTime", pack),
-                AppKind::Lidarr => set(&mut fields, "seedCriteria.discographySeedTime", pack),
+                AppKind::Lidarr | AppKind::Readarr => {
+                    set(&mut fields, "seedCriteria.discographySeedTime", pack)
+                }
                 AppKind::Radarr => {}
             }
             set(
@@ -1482,7 +1496,7 @@ fn equals(kind: AppKind, local: &Value, remote: &Value) -> bool {
     let own = match kind {
         AppKind::Sonarr => bools("animeStandardFormatSearch") && ints("seedCriteria.seasonPackSeedTime"),
         AppKind::Radarr => true,
-        AppKind::Lidarr => ints("seedCriteria.discographySeedTime"),
+        AppKind::Lidarr | AppKind::Readarr => ints("seedCriteria.discographySeedTime"),
     };
     let same = |k: &str| local[k] == remote[k];
     same("enableRss")
@@ -1525,10 +1539,13 @@ fn log_indexer_error(e: &AppError) {
     }
 }
 
-/// `TestConnection`'s version check.
+/// `TestConnection`'s version check. Readarr's has none: an answer is enough.
 fn version_failure(kind: AppKind, version: Option<&str>) -> Option<ValidationFailure> {
     let name = kind.name();
     let Some(version) = version else {
+        if kind == AppKind::Readarr {
+            return None;
+        }
         return Some(ValidationFailure::error(
             "",
             &format!("Failed to fetch {name} version"),
@@ -1545,6 +1562,7 @@ fn version_failure(kind: AppKind, version: Option<&str>) -> Option<ValidationFai
         AppKind::Lidarr => &[1, 0, 2, 0],
         AppKind::Radarr if parts.first() == Some(&3) => &[3, 1, 1, 0],
         AppKind::Radarr => &[4, 0, 4, 0],
+        AppKind::Readarr => return None,
     };
     if at_least(minimum) {
         return None;
@@ -1621,6 +1639,8 @@ mod tests {
         assert!(version_failure(AppKind::Radarr, Some("4.0.3.1")).is_some());
         assert!(version_failure(AppKind::Radarr, Some(crate::pin::RADARR.version)).is_none());
         assert!(version_failure(AppKind::Lidarr, None).is_some());
+        assert!(version_failure(AppKind::Readarr, None).is_none());
+        assert!(version_failure(AppKind::Readarr, Some("0.4.18.2805")).is_none());
     }
 
     #[test]
@@ -1661,6 +1681,22 @@ mod tests {
         assert_eq!(stale, [(2, Stale::NoLongerHandled), (3, Stale::NoLongerDefined)]);
         let stale = stale_mappings(&mappings, &[1, 2], &[runnable], false, |_| false);
         assert_eq!(stale, [(3, Stale::NoLongerDefined)]);
+    }
+
+    #[test]
+    fn readarr_syncs_as_the_original_does() {
+        let kind = AppKind::from_implementation("Readarr").unwrap();
+        assert_eq!(kind.name(), "Readarr");
+        assert_eq!(kind.api_route(), "/api/v1");
+        assert_eq!(kind.sync_fields(true), kind.sync_fields(false));
+        assert!(kind.sync_fields(true).contains(&"seedCriteria.discographySeedTime"));
+        let settings = AppSettings::from_value(kind, &json!({}));
+        assert_eq!(settings.base_url, "http://localhost:8787");
+        assert_eq!(
+            settings.sync_categories,
+            [3030, 7000, 7010, 7020, 7030, 7040, 7050, 7060]
+        );
+        assert!(settings.anime_sync_categories.is_empty());
     }
 
     #[test]
